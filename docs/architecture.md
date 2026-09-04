@@ -30,10 +30,12 @@ session, and the final sort uses the selected message's raw Tantivy score multip
 recency.
 
 Hashtags are parsed before the native call. A tag-only query is resolved directly from the durable
-tag store and sorted by session recency. For a mixed query, TypeScript derives the session IDs that
-contain every requested hashtag; Rust intersects that set with the remaining lexical query using a
-Tantivy `TermSetQuery`. Current-folder scope uses the same mechanism. Irrelevant sessions are removed
-before `TopDocs`, avoiding both wasted scoring work and post-filter under-filling.
+tag store and sorted by session recency. Temporal operators (`after:`, `before:`, `since:`,
+`until:`) are resolved against each session's last-modified time in TypeScript and folded into the
+same allowed-session set. For a mixed query, TypeScript derives the session IDs that contain every
+requested hashtag (and satisfy any time bounds); Rust intersects that set with the remaining lexical
+query using a Tantivy `TermSetQuery`. Current-folder scope uses the same mechanism. Irrelevant
+sessions are removed before `TopDocs`, avoiding both wasted scoring work and post-filter under-filling.
 
 ## Data flow
 

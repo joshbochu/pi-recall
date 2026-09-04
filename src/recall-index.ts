@@ -73,17 +73,128 @@ function samePath(left: string, right: string): boolean {
   return pathKey(left) === pathKey(right);
 }
 
-export function parseTagQuery(query: string): { text: string; requiredTags: string[] } {
+export interface ParsedRecallQuery {
+  text: string;
+  requiredTags: string[];
+  /** Inclusive lower bound on session.modified (ms since epoch). */
+  afterMs?: number;
+  /** Exclusive upper bound on session.modified (ms since epoch). */
+  beforeMs?: number;
+}
+
+const TEMPORAL_OPERATORS = new Set(["after", "before", "since", "until"]);
+const RELATIVE_DURATION = /^(\d+)(m|h|d|w|mo|y)$/iu;
+const DAY_MS = 86_400_000;
+
+/** Start of the local calendar day containing `instant`. */
+function startOfLocalDay(instant: number): number {
+  const date = new Date(instant);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+/**
+ * Parse `7d`, `2w`, `today`, `yesterday`, or an ISO date/datetime into an instant.
+ * Bare dates (`2026-01-15`) are local midnight. Relative durations are offsets
+ * before `now`. Throws on unrecognized values so the picker can surface them.
+ */
+export function parseTemporalInstant(raw: string, now = Date.now()): number {
+  const value = raw.trim();
+  if (!value) throw new Error("Empty time value");
+
+  const lowered = value.toLowerCase();
+  if (lowered === "today") return startOfLocalDay(now);
+  if (lowered === "yesterday") return startOfLocalDay(now) - DAY_MS;
+  if (lowered === "now") return now;
+
+  const relative = RELATIVE_DURATION.exec(value);
+  if (relative) {
+    const amount = Number(relative[1]);
+    const unit = relative[2]!.toLowerCase();
+    const multipliers: Record<string, number> = {
+      m: 60_000,
+      h: 3_600_000,
+      d: DAY_MS,
+      w: 7 * DAY_MS,
+      mo: 30 * DAY_MS,
+      y: 365 * DAY_MS,
+    };
+    return now - amount * multipliers[unit]!;
+  }
+
+  // Date-only: treat as local midnight so `after:2026-01-01` means that morning.
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
+    const parsed = Date.parse(`${value}T00:00:00`);
+    if (Number.isNaN(parsed)) throw new Error(`Invalid date: ${value}`);
+    return parsed;
+  }
+
+  const absolute = Date.parse(value);
+  if (Number.isNaN(absolute)) {
+    throw new Error(`Invalid time value: ${value} (try 7d, today, or 2026-01-15)`);
+  }
+  return absolute;
+}
+
+function matchesTemporal(modified: number, query: ParsedRecallQuery): boolean {
+  if (query.afterMs !== undefined && modified < query.afterMs) return false;
+  if (query.beforeMs !== undefined && modified >= query.beforeMs) return false;
+  return true;
+}
+
+/**
+ * Strip `#tags` and `after:`/`before:`/`since:`/`until:` operators from a query.
+ * Remaining tokens are the lexical search text.
+ */
+export function parseRecallQuery(query: string, now = Date.now()): ParsedRecallQuery {
   const requiredTags: string[] = [];
-  const text = query
-    .replace(/(^|\s)#([\p{L}\p{N}_-]+)/gu, (_match, prefix: string, value: string) => {
+  let afterMs: number | undefined;
+  let beforeMs: number | undefined;
+
+  const withoutTags = query.replace(
+    /(^|\s)#([\p{L}\p{N}_-]+)/gu,
+    (_match, prefix: string, value: string) => {
       const normalized = normalizeTag(value);
       if (normalized) requiredTags.push(normalized);
       return prefix;
-    })
+    },
+  );
+
+  const text = withoutTags
+    .replace(
+      /(^|\s)(after|before|since|until):([^\s]+)/giu,
+      (_match, prefix: string, operator: string, rawValue: string) => {
+        const instant = parseTemporalInstant(rawValue, now);
+        const kind = operator.toLowerCase();
+        if (kind === "after" || kind === "since") {
+          afterMs = afterMs === undefined ? instant : Math.max(afterMs, instant);
+        } else {
+          beforeMs = beforeMs === undefined ? instant : Math.min(beforeMs, instant);
+        }
+        return prefix;
+      },
+    )
     .replace(/\s+/g, " ")
     .trim();
-  return { text, requiredTags: [...new Set(requiredTags)] };
+
+  const parsed: ParsedRecallQuery = {
+    text,
+    requiredTags: [...new Set(requiredTags)],
+  };
+  if (afterMs !== undefined) parsed.afterMs = afterMs;
+  if (beforeMs !== undefined) parsed.beforeMs = beforeMs;
+  return parsed;
+}
+
+/** @deprecated Prefer parseRecallQuery; kept for callers that only need tags. */
+export function parseTagQuery(query: string): { text: string; requiredTags: string[] } {
+  const parsed = parseRecallQuery(query);
+  return { text: parsed.text, requiredTags: parsed.requiredTags };
+}
+
+export function isTemporalOperatorToken(token: string): boolean {
+  const match = /^(after|before|since|until):/iu.exec(token.trim());
+  return match !== null && TEMPORAL_OPERATORS.has(match[1]!.toLowerCase());
 }
 
 function batches<T>(values: T[], size: number): T[][] {
@@ -407,20 +518,26 @@ export class RecallIndex {
     }
 
     const limit = options.limit ?? DEFAULT_LIMIT;
-    const parsedQuery = parseTagQuery(trimmed);
+    const parsedQuery = parseRecallQuery(trimmed);
+    const hasTemporal =
+      parsedQuery.afterMs !== undefined || parsedQuery.beforeMs !== undefined;
+
     if (!parsedQuery.text) {
       return this.list({ ...options, limit: this.sessionCount })
         .filter((session) => this.tagStore.hasAll(session.id, parsedQuery.requiredTags))
+        .filter((session) => matchesTemporal(session.modified, parsedQuery))
         .slice(0, limit)
         .map((session) => this.tagOnlyResult(session));
     }
 
-    const constrained = parsedQuery.requiredTags.length > 0 || options.scope === "current";
+    const constrained =
+      parsedQuery.requiredTags.length > 0 || hasTemporal || options.scope === "current";
     const allowedSessionIds = constrained
       ? [...this.files.values()]
           .map((state) => state.summary)
           .filter((session) => this.inScope(session, options))
           .filter((session) => this.tagStore.hasAll(session.id, parsedQuery.requiredTags))
+          .filter((session) => matchesTemporal(session.modified, parsedQuery))
           .map((session) => session.id)
       : undefined;
     if (allowedSessionIds?.length === 0) return [];
@@ -437,18 +554,18 @@ export class RecallIndex {
       .filter((result): result is RecallSearchResult => result !== undefined)
       .filter((result) => this.inScope(result.session, options))
       .filter((result) => this.tagStore.hasAll(result.session.id, parsedQuery.requiredTags))
+      .filter((result) => matchesTemporal(result.session.modified, parsedQuery))
       .slice(0, limit);
   }
 
   /**
    * True when the caller wants prefix matching and the raw query still ends in a
-   * partial word. `parseTagQuery` trims and strips hashtags, so this has to be
-   * decided from the untouched query.
+   * partial word. Operators (`#tag`, `after:…`) are never prefix-expanded.
    */
   private isTypingLastToken(query: string, options: SearchOptions): boolean {
     if (options.prefixLastToken !== true || /\s$/u.test(query)) return false;
     const lastChunk = query.trimEnd().split(/\s+/u).at(-1) ?? "";
-    return !lastChunk.startsWith("#");
+    return !lastChunk.startsWith("#") && !isTemporalOperatorToken(lastChunk);
   }
 
   private toSearchResult(result: NativeSearchResult): RecallSearchResult | undefined {

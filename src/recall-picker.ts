@@ -12,7 +12,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { parseTagQuery, type RecallIndex } from "./recall-index.js";
+import { parseRecallQuery, type ParsedRecallQuery, type RecallIndex } from "./recall-index.js";
 import type { RecallScope, RecallSearchResult } from "./types.js";
 
 /** Kept next to the picker so its height math cannot drift from the overlay it renders into. */
@@ -57,6 +57,15 @@ function formatAge(timestamp: number): string {
   if (days < 30) return `${Math.floor(days / 7)}w`;
   if (days < 365) return `${Math.floor(days / 30)}mo`;
   return `${Math.floor(days / 365)}y`;
+}
+
+/** Compact local date for the picker's active-filter strip. */
+function formatFilterInstant(timestamp: number): string {
+  const date = new Date(timestamp);
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 /** Project a session belongs to; the picker shows this in every row so "all projects" stays legible. */
@@ -128,7 +137,7 @@ export class RecallPicker implements Component, Focusable {
   private scope: RecallScope;
   private results: RecallSearchResult[] = [];
   private searchableSessionCount = 0;
-  private requiredTags: string[] = [];
+  private activeFilters: ParsedRecallQuery = { text: "", requiredTags: [] };
   private searchError: string | undefined;
   private selectedIndex = 0;
   private _focused = false;
@@ -226,8 +235,8 @@ export class RecallPicker implements Component, Focusable {
     } as const;
     const query = this.input.getValue();
     this.searchableSessionCount = this.index.countSessions(scope);
-    this.requiredTags = parseTagQuery(query).requiredTags;
     try {
+      this.activeFilters = parseRecallQuery(query);
       this.results = this.index.search(query, {
         ...scope,
         limit: PICKER_RESULT_LIMIT,
@@ -236,6 +245,7 @@ export class RecallPicker implements Component, Focusable {
       this.searchError = undefined;
     } catch (error) {
       this.results = [];
+      this.activeFilters = { text: "", requiredTags: [] };
       this.searchError = error instanceof Error ? error.message : String(error);
     }
     this.selectedIndex = 0;
@@ -321,7 +331,7 @@ export class RecallPicker implements Component, Focusable {
     // Input renders its own "> " prompt and cursor marker.
     const inputLine = this.input.render(innerWidth)[0] ?? "";
     if (this.input.getValue()) return inputLine;
-    return `${inputLine}${this.theme.fg("dim", "search sessions · #tag filters")}`;
+    return `${inputLine}${this.theme.fg("dim", "search · #tag · after:7d")}`;
   }
 
   /** Paint a full-width selection band that survives the resets inside styled text. */
@@ -332,9 +342,18 @@ export class RecallPicker implements Component, Focusable {
   }
 
   private filterRow(innerWidth: number): string {
-    if (this.requiredTags.length === 0) return "";
-    const pills = this.requiredTags.map((tag) => this.theme.fg("accent", ` #${tag} `)).join(" ");
-    return truncateToWidth(`  ${this.theme.fg("muted", "filter")} ${pills}`, innerWidth, "…");
+    const parts: string[] = [];
+    for (const tag of this.activeFilters.requiredTags) {
+      parts.push(this.theme.fg("accent", ` #${tag} `));
+    }
+    if (this.activeFilters.afterMs !== undefined) {
+      parts.push(this.theme.fg("accent", ` after:${formatFilterInstant(this.activeFilters.afterMs)} `));
+    }
+    if (this.activeFilters.beforeMs !== undefined) {
+      parts.push(this.theme.fg("accent", ` before:${formatFilterInstant(this.activeFilters.beforeMs)} `));
+    }
+    if (parts.length === 0) return "";
+    return truncateToWidth(`  ${this.theme.fg("muted", "filter")} ${parts.join(" ")}`, innerWidth, "…");
   }
 
   private statusRow(innerWidth: number): string {
@@ -342,9 +361,16 @@ export class RecallPicker implements Component, Focusable {
       return this.theme.fg("error", truncateToWidth(`  ${this.searchError}`, innerWidth, "…"));
     }
     const tab = this.keyName("tui.input.tab");
-    const reason = this.requiredTags.length
-      ? `no sessions tagged ${this.requiredTags.map((tag) => `#${tag}`).join(" ")}`
-      : "no matching sessions";
+    const filters = this.activeFilters;
+    const hasTime = filters.afterMs !== undefined || filters.beforeMs !== undefined;
+    let reason = "no matching sessions";
+    if (filters.requiredTags.length && hasTime) {
+      reason = `no sessions match ${filters.requiredTags.map((tag) => `#${tag}`).join(" ")} in that time range`;
+    } else if (filters.requiredTags.length) {
+      reason = `no sessions tagged ${filters.requiredTags.map((tag) => `#${tag}`).join(" ")}`;
+    } else if (hasTime) {
+      reason = "no sessions in that time range";
+    }
     const nudge = this.scope === "current" ? ` — ${tab} searches all projects` : "";
     return this.theme.fg("muted", truncateToWidth(`  ${reason}${nudge}`, innerWidth, "…"));
   }

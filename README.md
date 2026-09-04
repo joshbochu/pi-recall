@@ -27,6 +27,8 @@ In-session manual (after install):
 /recall staging deploy
 /recall #codebase
 /recall authentication #codebase
+/recall after:7d deploy
+/recall before:2026-03-01 #codebase
 ```
 
 | Key | Action |
@@ -66,6 +68,11 @@ Tags belong to the current session and survive `/recall-reindex`:
 ```
 
 - `#tag` in a search query is an **exact** session filter (multiple hashtags AND together).
+- `after:` / `since:` and `before:` / `until:` filter by the session's last activity time.
+  Values may be relative (`7d`, `2w`, `3mo`, `24h`, `30m`), calendar words (`today`,
+  `yesterday`, `now`), or an ISO date/datetime (`2026-01-15`). Multiple bounds combine:
+  the tightest window wins. Date-only values use local midnight; `before:DATE` excludes
+  that morning onward.
 - Remaining words are ordinary full-text search over message content and tag text.
 - Manual tags are never replaced by generated tags; an explicitly removed tag is suppressed from later generation.
 - `--all-untagged` shows a confirmation overlay with session count and model before any API calls. Esc cancels.
@@ -109,6 +116,8 @@ The agent gets one `recall` tool with actions:
 - Message content and tag text are searchable; IDs, names, and paths are stored metadata.
 - Ordinary terms use OR semantics; tag-text matches get a 4× field boost; multi-token queries also get a 10× exact-phrase OR clause.
 - `#tag` filters are exact. Cwd / allowed-session constraints are applied natively before top-doc collection.
+- `after:` / `before:` (and `since:` / `until:`) bounds are resolved in TypeScript against
+  each session's last-modified time, then passed to Tantivy as the same allowed-session set.
 - Results are grouped by session; near-tied messages prefer later `messageIndex`; session scores get a seven-day recency boost.
 - Snippets are ~200 characters with byte-offset match spans for highlighting.
 - The **picker** prefix-expands an unfinished trailing token (≥2 chars, not a `#tag`, query not ending in whitespace). The **recall tool** keeps exact lexical semantics (no prefix expansion).

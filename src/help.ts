@@ -13,6 +13,7 @@ Commands
 Picker
   Type to search · ↑/↓ move · Enter resume · Tab this folder ↔ all projects · Esc close
   #tag filters are exact session tags (AND). Other words are full-text search.
+  after:/before:/since:/until: filter by last activity (7d, today, 2026-01-15).
   Trailing tokens get prefix matching while you type (at least 2 characters).
 
 Tags (current session; survive reindex)

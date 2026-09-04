@@ -2,7 +2,13 @@ import { appendFile, chmod, mkdir, mkdtemp, rm, unlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RecallIndex, toNativeSession, toNativeTagInput } from "../src/recall-index.js";
+import {
+  parseRecallQuery,
+  parseTemporalInstant,
+  RecallIndex,
+  toNativeSession,
+  toNativeTagInput,
+} from "../src/recall-index.js";
 
 const temporaryRoots: string[] = [];
 
@@ -11,10 +17,11 @@ function sessionContent(
   cwd: string,
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   name?: string,
+  activityAt = "2026-01-02T03:04:05.000Z",
 ): string {
-  const timestamp = "2026-01-02T03:04:05.000Z";
-  const entries: unknown[] = [{ type: "session", version: 3, id, timestamp, cwd }];
+  const entries: unknown[] = [{ type: "session", version: 3, id, timestamp: activityAt, cwd }];
   let parentId: string | null = null;
+  const baseMs = Date.parse(activityAt);
   for (let index = 0; index < messages.length; index++) {
     const item = messages[index]!;
     const entryId = `${index.toString(16).padStart(8, "0")}`;
@@ -22,13 +29,13 @@ function sessionContent(
       type: "message",
       id: entryId,
       parentId,
-      timestamp,
-      message: { role: item.role, content: item.content, timestamp: Date.parse(timestamp) + index },
+      timestamp: activityAt,
+      message: { role: item.role, content: item.content, timestamp: baseMs + index },
     });
     parentId = entryId;
   }
   if (name) {
-    entries.push({ type: "session_info", id: "ffffffff", parentId, timestamp, name });
+    entries.push({ type: "session_info", id: "ffffffff", parentId, timestamp: activityAt, name });
   }
   return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
 }
@@ -324,5 +331,94 @@ describe("RecallIndex", () => {
     });
     expect(reloaded.search("#rust", { scope: "all" })).toEqual([]);
     expect(reloaded.search("#search", { scope: "all" })).toHaveLength(1);
+  });
+
+  it("filters sessions with after/before/since/until time operators", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-recall-time-"));
+    temporaryRoots.push(root);
+    const agentDir = join(root, "agent");
+    const sessionDir = join(agentDir, "sessions", "--work--");
+    await mkdir(sessionDir, { recursive: true });
+    await Promise.all([
+      writeFile(
+        join(sessionDir, "old.jsonl"),
+        sessionContent(
+          "session-old",
+          "/work",
+          [{ role: "user", content: "Deploy the staging application" }],
+          undefined,
+          "2026-01-01T12:00:00.000Z",
+        ),
+      ),
+      writeFile(
+        join(sessionDir, "mid.jsonl"),
+        sessionContent(
+          "session-mid",
+          "/work",
+          [{ role: "user", content: "Deploy the canary application" }],
+          undefined,
+          "2026-01-10T12:00:00.000Z",
+        ),
+      ),
+      writeFile(
+        join(sessionDir, "new.jsonl"),
+        sessionContent(
+          "session-new",
+          "/work",
+          [{ role: "user", content: "Deploy the production application" }],
+          undefined,
+          "2026-01-20T12:00:00.000Z",
+        ),
+      ),
+    ]);
+
+    const index = await RecallIndex.open({
+      agentDir,
+      cacheFile: join(root, "cache.json"),
+      indexDir: join(root, "tantivy"),
+    });
+    await index.sync();
+
+    const ids = (query: string) => index.search(query, { scope: "all" }).map((result) => result.session.id);
+
+    expect(ids("after:2026-01-15 deploy").sort()).toEqual(["session-new"]);
+    expect(ids("before:2026-01-05 deploy").sort()).toEqual(["session-old"]);
+    expect(ids("after:2026-01-05 before:2026-01-15 deploy").sort()).toEqual(["session-mid"]);
+    expect(ids("since:2026-01-10 deploy").sort()).toEqual(["session-mid", "session-new"]);
+    expect(ids("until:2026-01-10 deploy").sort()).toEqual(["session-old"]);
+    expect(ids("after:2026-01-15")).toEqual(["session-new"]);
+    expect(ids("deploy after:2026-02-01")).toEqual([]);
+    expect(ids("after:now deploy")).toEqual([]);
+  });
+});
+
+describe("parseRecallQuery / parseTemporalInstant", () => {
+  const now = Date.parse("2026-03-15T15:30:00.000Z");
+
+  it("parses relative durations, calendar words, and ISO dates", () => {
+    expect(parseTemporalInstant("7d", now)).toBe(now - 7 * 86_400_000);
+    expect(parseTemporalInstant("2w", now)).toBe(now - 14 * 86_400_000);
+    expect(parseTemporalInstant("24h", now)).toBe(now - 24 * 3_600_000);
+    expect(parseTemporalInstant("30m", now)).toBe(now - 30 * 60_000);
+    expect(parseTemporalInstant("now", now)).toBe(now);
+    expect(parseTemporalInstant("2026-01-15T12:00:00.000Z", now)).toBe(Date.parse("2026-01-15T12:00:00.000Z"));
+  });
+
+  it("strips tags and temporal operators from the lexical text", () => {
+    const parsed = parseRecallQuery("deploy after:7d #codebase before:today", now);
+    expect(parsed.text).toBe("deploy");
+    expect(parsed.requiredTags).toEqual(["codebase"]);
+    expect(parsed.afterMs).toBe(now - 7 * 86_400_000);
+    expect(parsed.beforeMs).toBeDefined();
+  });
+
+  it("keeps the tightest window when operators repeat", () => {
+    const parsed = parseRecallQuery("after:30d after:7d before:1d before:3d", now);
+    expect(parsed.afterMs).toBe(now - 7 * 86_400_000);
+    expect(parsed.beforeMs).toBe(now - 3 * 86_400_000);
+  });
+
+  it("rejects unrecognized time values", () => {
+    expect(() => parseTemporalInstant("soon", now)).toThrow(/Invalid time value/);
   });
 });

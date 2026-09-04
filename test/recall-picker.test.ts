@@ -225,6 +225,17 @@ describe("RecallPicker.render", () => {
     expect(lines.join("\n")).toContain("filter");
   });
 
+  it("shows temporal filters in the filter strip", () => {
+    const lines = picker({ query: "after:7d deploy", theme: ansiTheme() }).render(78);
+    expect(lines.join("\n")).toContain("filter");
+    expect(lines.join("\n")).toContain("after:");
+  });
+
+  it("surfaces invalid temporal operators as search errors", () => {
+    const lines = picker({ query: "after:soon", theme: ansiTheme() }).render(78);
+    expect(lines.join("\n")).toContain("Invalid time value");
+  });
+
   it("searches all projects by default", () => {
     picker();
     expect(scopes).toEqual(["all"]);

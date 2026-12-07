@@ -23,7 +23,16 @@ function singleLine(text: string): string {
 
 function truncate(text: string, length: number): string {
   if (text.length <= length) return text;
-  return `${text.slice(0, Math.max(0, length - 1)).trimEnd()}…`;
+  // Cutting between the two halves of an emoji leaves a lone surrogate, which the
+  // native side's JSON parser rejects, failing the whole batch.
+  let cut = Math.max(0, length - 1);
+  if (/[\uD800-\uDBFF]/u.test(text.charAt(cut - 1))) cut--;
+  return `${text.slice(0, cut).trimEnd()}…`;
+}
+
+/** Replace lone UTF-16 surrogates, which serde_json rejects. */
+function wellFormed(text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
 function extractText(message: SessionMessageEntry["message"]): string {
@@ -55,13 +64,14 @@ function toolCallText(name: string, args: unknown): string {
       : args === undefined
         ? []
         : [JSON.stringify(args)];
-  return truncate([name, ...lines].join("\n").trim(), MAX_TOOL_ARGUMENT_CHARS);
+  return truncate(wellFormed([name, ...lines].join("\n").trim()), MAX_TOOL_ARGUMENT_CHARS);
 }
 
 function toolOutputText(toolName: string, output: string, isError: boolean, options: SessionParseOptions): string {
   // Recall results quote other sessions, which are already indexed where the text came from.
   if (toolName === "recall" || !output) return "";
-  return `${isError ? "error:\n" : ""}${truncate(output, options.maxToolResultChars)}`;
+  // Tool output can hold lone surrogates (binary read as text); the native JSON parser rejects them.
+  return `${isError ? "error:\n" : ""}${truncate(wellFormed(output), options.maxToolResultChars)}`;
 }
 
 function getHeader(entries: FileEntry[], path: string): SessionHeader {

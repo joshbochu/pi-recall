@@ -407,6 +407,18 @@ describe("RecallIndex", () => {
       expect((await reopened.sync()).indexed).toBe(0);
     });
 
+    it("indexes tool output cut inside an emoji, or holding a lone surrogate", async () => {
+      const paths = await toolFixture();
+      // The 3,000-character cut lands between the emoji's two UTF-16 halves.
+      const content = toolSessionContent("session-emoji")
+        .replace("KeyError: key not found: APP_ROLE", `surrogate \\ud83d lone ${"x".repeat(2_981)}😀 tail`);
+      await writeFile(join(paths.agentDir, "sessions", "--other--", "emoji.jsonl"), content);
+      const index = await RecallIndex.open({ ...paths, parseOptions: { indexTools: true, maxToolResultChars: 3_000 } });
+      const result = await index.sync();
+      expect(result.failed).toEqual([]);
+      expect(index.search("surrogate", { scope: "all" })[0]!.session.id).toBe("session-emoji");
+    });
+
     it("leaves tool output out when tool indexing is off", async () => {
       const paths = await toolFixture();
       const index = await RecallIndex.open({ ...paths, parseOptions: CONVERSATION_ONLY });

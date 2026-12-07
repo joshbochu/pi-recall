@@ -25,8 +25,8 @@ import type {
 
 // Version 4 added tool documents and `documentCount`; older state is reparsed.
 const CACHE_VERSION = 4;
-export const DEFAULT_CACHE_FILE = "pi-recall-v4.json";
-export const DEFAULT_INDEX_DIR = "pi-recall-tantivy-v4";
+const DEFAULT_CACHE_FILE = "pi-recall-v4.json";
+const DEFAULT_INDEX_DIR = "pi-recall-tantivy-v4";
 const DEFAULT_CONCURRENCY = 8;
 const DEFAULT_LIMIT = 10;
 /**
@@ -159,7 +159,10 @@ function epochMillis(value: number): number {
 }
 
 function parseOptionsKey(options: SessionParseOptions): string {
-  return JSON.stringify({ indexTools: options.indexTools, maxToolResultChars: options.maxToolResultChars });
+  // The result length only matters when tools are indexed.
+  return JSON.stringify(
+    options.indexTools ? { indexTools: true, maxToolResultChars: options.maxToolResultChars } : { indexTools: false },
+  );
 }
 
 export function toNativeSession(parsed: ParsedSession, tags: string[]): NativeSessionInput {

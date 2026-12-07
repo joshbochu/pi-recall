@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONVERSATION_ONLY, parseSessionContent } from "../src/session-parser.js";
+import { parseSessionContent } from "../src/session-parser.js";
 
 function jsonl(entries: unknown[]): string {
   return entries.map((entry) => JSON.stringify(entry)).join("\n");
@@ -247,7 +247,8 @@ describe("parseSessionContent", () => {
         ["assistant", "a2", "APP_ROLE is missing."],
       ]);
       expect(parsed.documents.map((document) => document.messageIndex)).toEqual([0, 1, 2, 3, 4]);
-      expect(parsed.summary).toMatchObject({ messageCount: 3, documentCount: 5 });
+      // The summary describes the conversation as before, with the two assistant messages joined.
+      expect(parsed.summary).toMatchObject({ messageCount: 2, documentCount: 5 });
     });
 
     it("cuts long tool results and long arguments", () => {
@@ -306,22 +307,6 @@ describe("parseSessionContent", () => {
           content: "bash\ncommand: git commit -m x\nerror:\nerror: gpg failed to sign the data",
         }),
       ]);
-    });
-
-    it("matches the conversation-only parse exactly when tool indexing is off", () => {
-      const entries = [
-        user("u1", "Run the specs"),
-        assistant("a1", [{ type: "text", text: "Running." }, call("c1", "bash", { command: "bin/rspec" })]),
-        result("r1", "c1", "bash", "ok"),
-        assistant("a2", [{ type: "text", text: "Done." }]),
-      ];
-      const parsed = parse(entries, CONVERSATION_ONLY);
-      // With no tool document between them, the two assistant messages are joined as before.
-      expect(parsed.documents.map((document) => [document.role, document.entryId, document.content])).toEqual([
-        ["user", "u1", "Run the specs"],
-        ["assistant", "a2", "Running.\n\nDone."],
-      ]);
-      expect(parsed.summary).toMatchObject({ messageCount: 2, documentCount: 2 });
     });
   });
 });

@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
@@ -37,8 +37,8 @@ const TOOL_OUTPUT_BYTES = Math.min(DEFAULT_MAX_BYTES, 40_000);
 interface RecallPaths {
   cacheFile?: string;
   indexDir?: string;
-  /** Index directories and state files from older versions, deleted on first use. */
-  legacyPaths: string[];
+  /** Indexes from older versions, deleted on first use (see removeLegacyIndexes). */
+  legacy: { v2Index: string; v3Index: string; v3State: string };
   tagFile: string;
   configFile: string;
 }
@@ -49,12 +49,39 @@ function getRecallPaths(agentDir: string): RecallPaths {
   return {
     cacheFile: cacheDir ? resolve(cacheDir, "state-v4.json") : undefined,
     indexDir: cacheDir ? resolve(cacheDir, "tantivy-v4") : undefined,
-    legacyPaths: cacheDir
-      ? ["tantivy-v2", "tantivy-v3", "state-v3.json"].map((name) => resolve(cacheDir, name))
-      : ["pi-recall-tantivy-v2", "pi-recall-tantivy-v3", "pi-recall-v3.json"].map((name) => join(agentDir, "cache", name)),
+    legacy: cacheDir
+      ? {
+          v2Index: resolve(cacheDir, "tantivy-v2"),
+          v3Index: resolve(cacheDir, "tantivy-v3"),
+          v3State: resolve(cacheDir, "state-v3.json"),
+        }
+      : {
+          v2Index: join(agentDir, "cache", "pi-recall-tantivy-v2"),
+          v3Index: join(agentDir, "cache", "pi-recall-tantivy-v3"),
+          v3State: join(agentDir, "cache", "pi-recall-v3.json"),
+        },
     tagFile: resolve(dataDir, "tags-v1.json"),
     configFile: resolve(process.env.PI_RECALL_CONFIG_FILE?.trim() || join(dataDir, "config.json")),
   };
+}
+
+const LEGACY_IDLE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Older indexes are rebuilt under a new version (v3 added grouping fast fields,
+ * v4 tool documents); leaving them would keep copies of the corpus. A Pi process
+ * still running the v3 release writes its state file on every sync and fails once
+ * its index directory is gone, so v3 is only deleted after a day without writes.
+ */
+async function removeLegacyIndexes(legacy: RecallPaths["legacy"]): Promise<void> {
+  const remove = (path: string) => rm(path, { recursive: true, force: true }).catch(() => {});
+  await remove(legacy.v2Index);
+  const modified = await stat(legacy.v3State).then(
+    (metadata) => metadata.mtimeMs,
+    () => 0,
+  );
+  if (Date.now() - modified < LEGACY_IDLE_MS) return;
+  await Promise.all([remove(legacy.v3Index), remove(legacy.v3State)]);
 }
 
 function truncateToolOutput(output: string): string {
@@ -117,16 +144,14 @@ export default function recallExtension(pi: ExtensionAPI) {
 
   const getIndex = (): Promise<RecallIndex> => {
     indexPromise ??= (async () => {
-      // Older indexes are rebuilt under a new version (v3 added grouping fast
-      // fields, v4 tool documents); leaving them would keep copies of the corpus.
-      const { legacyPaths, configFile: _configFile, ...paths } = recallPaths;
-      await Promise.all(legacyPaths.map((path) => rm(path, { recursive: true, force: true }).catch(() => {})));
-      const parseOptions = await loadParseOptions(recallPaths.configFile);
+      const { legacy, configFile, ...paths } = recallPaths;
+      await removeLegacyIndexes(legacy);
+      const parseOptions = await loadParseOptions(configFile);
       return RecallIndex.open({ agentDir, ...paths, parseOptions });
-    })();
-    // A bad config file shouldn't disable Recall until Pi restarts.
-    indexPromise.catch(() => {
+    })().catch((error: unknown) => {
+      // A bad config file shouldn't disable Recall until Pi restarts.
       indexPromise = undefined;
+      throw error;
     });
     return indexPromise;
   };

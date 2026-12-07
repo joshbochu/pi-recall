@@ -30,7 +30,7 @@ export interface SessionSummary {
   name?: string;
   created: number;
   modified: number;
-  /** User and assistant messages. */
+  /** User and assistant messages, joined as `read` without an entry shows them. */
   messageCount: number;
   /** Documents in the search index, including tool documents. */
   documentCount: number;

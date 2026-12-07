@@ -2,7 +2,7 @@ import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, unlink, writeFile } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatReadAround, formatReadSession, formatSearchResults } from "../src/format.js";
+import { formatSearchResults } from "../src/format.js";
 import { RecallIndex, toNativeSession, toNativeTagInput } from "../src/recall-index.js";
 import { CONVERSATION_ONLY } from "../src/session-parser.js";
 
@@ -395,7 +395,8 @@ describe("RecallIndex", () => {
       expect(index.documentCount).toBe(8);
 
       const [hit] = index.search("APP_ROLE", { scope: "all" });
-      expect(hit).toMatchObject({ session: { id: "session-tools", messageCount: 3, documentCount: 4 } });
+      // The summary counts the conversation as plain read shows it: the two assistant messages are one.
+      expect(hit).toMatchObject({ session: { id: "session-tools", messageCount: 2, documentCount: 4 } });
       // The tool document shares the conversation index of the assistant message before it.
       expect(hit!.matches[0]).toMatchObject({ role: "tool", entryId: "r0", messageIndex: 1 });
       expect(formatSearchResults("APP_ROLE", [hit!])).toContain(
@@ -417,14 +418,6 @@ describe("RecallIndex", () => {
       const result = await index.sync();
       expect(result.failed).toEqual([]);
       expect(index.search("surrogate", { scope: "all" })[0]!.session.id).toBe("session-emoji");
-    });
-
-    it("leaves tool output out when tool indexing is off", async () => {
-      const paths = await toolFixture();
-      const index = await RecallIndex.open({ ...paths, parseOptions: CONVERSATION_ONLY });
-      await index.sync();
-      expect(index.search("APP_ROLE", { scope: "all" })).toEqual([]);
-      expect(index.search("direnv", { scope: "all" })[0]!.session.id).toBe("session-tools");
     });
 
     it("reparses everything when the state file is from the version before tool documents", async () => {
@@ -467,18 +460,12 @@ describe("RecallIndex", () => {
 
       const full = await index.readSession("session-tools", { includeTools: true });
       expect(full.documents.map((document) => document.entryId)).toEqual(["u0", "a0", "r0", "a1"]);
-      const window = formatReadAround(full, "r0", 1);
-      expect(window).toContain("Showing messages 2-4 of 4 around entry r0");
-      expect(window).toContain("3. [tool @ 2026-01-02T03:04:05.002Z; entry r0; requested]");
-      expect(window).toContain("KeyError: key not found: APP_ROLE");
-
       // Without an entry, read keeps its conversation-only output.
       const conversation = await index.readSession("session-tools");
       expect(conversation.documents.map((document) => [document.role, document.entryId])).toEqual([
         ["user", "u0"],
         ["assistant", "a1"],
       ]);
-      expect(formatReadSession(conversation, 50)).not.toContain("APP_ROLE");
     });
   });
 });

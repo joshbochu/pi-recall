@@ -8,7 +8,8 @@ const MAX_RESULT_CHARS = 50_000;
 /**
  * Read the `toolIndex` section of Recall's config.json:
  * `{ "toolIndex": { "enabled": true, "maxResultChars": 3000 } }`.
- * Changing either value rebuilds the index on the next search.
+ * Read when Recall opens its index, so a change applies after /reload or a
+ * restart, and then rebuilds the index.
  */
 export async function loadParseOptions(path: string): Promise<SessionParseOptions> {
   let parsed: { toolIndex?: { enabled?: unknown; maxResultChars?: unknown } };

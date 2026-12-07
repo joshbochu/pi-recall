@@ -180,7 +180,8 @@ export function parseSessionContent(
       }
     } else if (role === "bashExecution") {
       // A command the user ran with `!`.
-      const output = toolOutputText("bash", message.output.trim(), message.exitCode !== 0 && message.exitCode !== undefined, options);
+      const failed = typeof message.exitCode === "number" && message.exitCode !== 0;
+      const output = toolOutputText("bash", typeof message.output === "string" ? message.output.trim() : "", failed, options);
       rawDocuments.push(
         document(entry, `${path}#${entry.id}`, "tool", [toolCallText("bash", { command: message.command }), output].filter(Boolean).join("\n")),
       );
@@ -188,10 +189,14 @@ export function parseSessionContent(
   }
 
   const documents = joinConsecutiveMessages(rawDocuments);
-  const conversation = documents.filter((item) => item.role !== "tool");
-  const firstUserMessage = documents.find((document) => document.role === "user")?.content ?? "";
+  // The summary (title, message count, last update) describes the conversation as
+  // it did before tool documents, so search, list and plain `read` agree on it.
+  const conversation = options.indexTools
+    ? joinConsecutiveMessages(rawDocuments.filter((item) => item.role !== "tool"))
+    : documents;
+  const firstUserMessage = conversation.find((document) => document.role === "user")?.content ?? "";
   const firstMessage = truncate(singleLine(firstUserMessage), MAX_TITLE_CHARS);
-  const latestMessageTimestamp = documents.reduce(
+  const latestMessageTimestamp = conversation.reduce(
     (latest, document) => Math.max(latest, document.timestamp),
     0,
   );

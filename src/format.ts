@@ -89,6 +89,6 @@ export function formatReadAround(parsed: ParsedSession, entryId: string, around 
     .slice(start, end)
     .map((document, index) => formatMessage(document, start + index + 1, start + index === position ? "; requested" : ""))
     .join("\n\n");
-  const range = `Showing messages ${start + 1}-${end} of ${parsed.documents.length} around entry ${entryId}, including tool calls and results.`;
+  const range = `Showing entries ${start + 1}-${end} of ${parsed.documents.length} around entry ${entryId}. Entries are messages plus tool calls with their results.`;
   return `${formatSessionSummary(parsed.summary)}\n${range}\n\n${messages}`;
 }

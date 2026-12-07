@@ -93,7 +93,7 @@ The same file controls whether tool calls and their output are indexed (see [Sea
 }
 ```
 
-Changing `toolIndex` rebuilds the index the next time Recall is used.
+A `toolIndex` change applies after `/reload` or restarting Pi, and then rebuilds the index.
 
 The model must exist in Pi’s registry with credentials configured. Auto-tagging sends a bounded
 session excerpt to that provider (API usage and provider privacy terms apply).
@@ -142,7 +142,7 @@ User and assistant text, tool calls with the start of their output, and tags are
 | `~/.pi/agent/cache/pi-recall-v4.json` | File signatures + session summaries |
 | `~/.pi/agent/pi-recall/tags-v1.json` | Tags (user data; kept across reindex) |
 
-`PI_RECALL_CACHE_DIR` relocates both cache files. Older `v3` cache files are deleted on first use; the index is rebuilt from the session files. With tool indexing on, the index is several times larger (about 460 MB instead of 100 MB for 2,500 sessions in one measurement). Unreadable sessions are skipped with a warning; searchable sessions remain indexed.
+`PI_RECALL_CACHE_DIR` relocates both cache files. The index is rebuilt from the session files under `v4` names. Older `v3` cache files are deleted once they have gone a day without writes, so a Pi process still running the previous release keeps working. With tool indexing on, the index is several times larger (about 460 MB instead of 100 MB for 2,500 sessions in one measurement). Unreadable sessions are skipped with a warning; searchable sessions remain indexed.
 
 ## Local development
 

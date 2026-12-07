@@ -15,7 +15,7 @@ session switching without a helper process or server.
 | Same-role messages | Joined before indexing; `tool` documents never join |
 | Search fields | `content` and 4x-boosted `tag_text` |
 | Exact tags | `#tag` session filter; multiple tags use AND |
-| Base query | Tantivy `QueryParser` (lenient) over plain text: syntax characters become spaces, balanced quotes stay phrases |
+| Base query | Tantivy `QueryParser` (lenient) over plain text: syntax characters become spaces, AND/OR/NOT are plain words, balanced quotes stay phrases |
 | Multi-token phrase | `PhraseQuery`, 10x boost, OR base |
 | Candidate window | `limit * 10` message documents |
 | Group key | Session ID |

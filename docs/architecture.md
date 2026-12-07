@@ -15,7 +15,7 @@ session switching without a helper process or server.
 | Same-role messages | Joined before indexing; `tool` documents never join |
 | Search fields | `content` and 4x-boosted `tag_text` |
 | Exact tags | `#tag` session filter; multiple tags use AND |
-| Base query | Tantivy `QueryParser` |
+| Base query | Tantivy `QueryParser` (lenient) over plain text: syntax characters become spaces, balanced quotes stay phrases |
 | Multi-token phrase | `PhraseQuery`, 10x boost, OR base |
 | Candidate window | `limit * 10` message documents |
 | Group key | Session ID |
@@ -131,7 +131,7 @@ into the same Pi process as the TypeScript extension:
 2. `#[napi]` annotations in [`native/src/lib.rs`](../native/src/lib.rs) export the Rust
    `RecallNative` class through Node-API. Node-API is a stable C ABI understood by both Node and Bun.
 3. [`scripts/build-native.mjs`](../scripts/build-native.mjs) runs the release Cargo build and
-   atomically replaces the versioned `native/pi-recall-native-v2.node`, allowing an already-running
+   atomically replaces the versioned `native/pi-recall-native-v3.node`, allowing an already-running
    Pi process to keep its previous mapped binary safely. Changing the path with the native ABI also
    bypasses Node's native-module cache during `/reload`. The `.node` suffix tells the JavaScript
    runtime that this is a native addon rather than JavaScript.
@@ -235,18 +235,22 @@ that would otherwise have been joined across them.
 
 The native ranker adds `message_index * 0.01` so later messages win near-ties. Tool documents take the
 `message_index` of the conversation message before them, so sessions with long tool loops don't get a
-much larger bonus. `read` numbers messages by position in the full document list instead.
+much larger bonus.
 
-Tool text shares the `content` field with conversation text. A separate `tool_text` field at half
-weight was tried and dropped: it made tool matches rarer in the top results but found the answer
-session less often.
+Tool text shares the `content` field with conversation text, so a session ranks by its best match of
+either kind. The match shown for the session is its best user or assistant match when that scores at
+least half the best match, because the conversation about an error reads better than the raw output.
+`role` is a fast field so grouping can tell them apart without reading stored documents. A separate
+`tool_text` field at half weight was tried and dropped: it made tool matches rarer in the top results
+but found the answer session less often.
 
 `read` without `entry` parses the file with tool indexing off and returns exactly what it returned
-before. `read` with `entry` parses with the index's options and returns the messages either side of
-that entry.
+before, numbered as before. `read` with `entry` parses with the index's options and returns the
+entries either side of that entry without numbers, since tool documents split assistant messages
+that the plain `read` joins.
 Each native document repeats the session ID, path, cwd, and latest-message timestamp as stored
 metadata. Pi-only stored fields—role, message timestamp, and entry ID—let the extension format useful
-tool output without changing the searchable schema or scoring.
+tool output. Role is also a fast field, used to pick the match shown for each session.
 
 The TypeScript layer owns file discovery, incremental state, deriving exact tag/cwd constraints,
 model calls, session reads, and the UI. Rust applies those constraints and owns lexical search scores

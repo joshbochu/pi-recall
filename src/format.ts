@@ -59,8 +59,8 @@ export function formatSessionList(sessions: SessionSummary[]): string {
     .join("\n\n");
 }
 
-function formatMessage(document: IndexedMessage, number: number, marker = ""): string {
-  return `${number}. [${document.role} @ ${iso(document.timestamp)}; entry ${document.entryId}${marker}]\n${clipped(document.content, 4_000)}`;
+function formatMessage(document: IndexedMessage, number: number): string {
+  return `${number}. [${document.role} @ ${iso(document.timestamp)}; entry ${document.entryId}]\n${clipped(document.content, 4_000)}`;
 }
 
 export function formatReadSession(parsed: ParsedSession, limit: number): string {
@@ -72,8 +72,10 @@ export function formatReadSession(parsed: ParsedSession, limit: number): string 
 }
 
 /**
- * The messages either side of one entry, numbered by position in the whole
- * session. Throws when the entry isn't an indexed message of this session.
+ * The entries either side of one entry: user and assistant messages plus tool
+ * calls with their results. They carry no numbers, because `read` without an
+ * entry numbers only user and assistant messages, joined differently.
+ * Throws when the entry isn't an indexed message of this session.
  */
 export function formatReadAround(parsed: ParsedSession, entryId: string, around = DEFAULT_READ_AROUND): string {
   // A tool call with no result yet shares its entry with the assistant message, which comes first.
@@ -85,10 +87,13 @@ export function formatReadAround(parsed: ParsedSession, entryId: string, around 
   }
   const start = Math.max(0, position - around);
   const end = Math.min(parsed.documents.length, position + around + 1);
-  const messages = parsed.documents
+  const entries = parsed.documents
     .slice(start, end)
-    .map((document, index) => formatMessage(document, start + index + 1, start + index === position ? "; requested" : ""))
+    .map(
+      (document, index) =>
+        `[${document.role} @ ${iso(document.timestamp)}; entry ${document.entryId}${start + index === position ? "; requested" : ""}]\n${clipped(document.content, 4_000)}`,
+    )
     .join("\n\n");
-  const range = `Showing entries ${start + 1}-${end} of ${parsed.documents.length} around entry ${entryId}. Entries are messages plus tool calls with their results.`;
-  return `${formatSessionSummary(parsed.summary)}\n${range}\n\n${messages}`;
+  const range = `Showing ${position - start} entries before and ${end - position - 1} after entry ${entryId}, including tool calls with their results.`;
+  return `${formatSessionSummary(parsed.summary)}\n${range}\n\n${entries}`;
 }

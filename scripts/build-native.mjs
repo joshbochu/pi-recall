@@ -24,7 +24,7 @@ const libraryName =
 const source = join(nativeRoot, "target", "release", libraryName);
 // Bump the filename when the native ABI/schema changes. A new path avoids Node's
 // native-module cache, so Pi can load the new addon during /reload.
-const destination = join(nativeRoot, "pi-recall-native-v2.node");
+const destination = join(nativeRoot, "pi-recall-native-v3.node");
 const temporary = `${destination}.${process.pid}.tmp`;
 try {
   await copyFile(source, temporary);

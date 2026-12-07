@@ -34,18 +34,21 @@ function session(count: number): ParsedSession {
 const numbers = (output: string): number[] => [...output.matchAll(/^(\d+)\. \[/gmu)].map((match) => Number(match[1]));
 
 describe("formatReadAround", () => {
-  it("shows the messages either side of an entry in the middle", () => {
+  const entries = (output: string): string[] => [...output.matchAll(/^\[\w+ @ [^;]+; entry (\w+)/gmu)].map((match) => match[1]!);
+
+  it("shows the entries either side of an entry in the middle, without numbers", () => {
     const output = formatReadAround(session(20), "e10", 3);
-    expect(numbers(output)).toEqual([8, 9, 10, 11, 12, 13, 14]);
-    expect(output).toContain("Showing entries 8-14 of 20 around entry e10");
-    expect(output).toContain("11. [assistant @ 2026-01-02T02:57:26.010Z; entry e10; requested]");
+    expect(entries(output)).toEqual(["e7", "e8", "e9", "e10", "e11", "e12", "e13"]);
+    expect(output).toContain("Showing 3 entries before and 3 after entry e10");
+    expect(output).toContain("\n[assistant @ 2026-01-02T02:57:26.010Z; entry e10; requested]\nmessage 10");
     expect(output.match(/requested/g)).toHaveLength(1);
   });
 
   it("stops at the start and end of the session", () => {
-    expect(numbers(formatReadAround(session(20), "e0", 3))).toEqual([1, 2, 3, 4]);
-    expect(numbers(formatReadAround(session(20), "e19", 3))).toEqual([17, 18, 19, 20]);
-    expect(numbers(formatReadAround(session(20), "e5", 0))).toEqual([6]);
+    expect(entries(formatReadAround(session(20), "e0", 3))).toEqual(["e0", "e1", "e2", "e3"]);
+    expect(formatReadAround(session(20), "e0", 3)).toContain("Showing 0 entries before and 3 after");
+    expect(entries(formatReadAround(session(20), "e19", 3))).toEqual(["e16", "e17", "e18", "e19"]);
+    expect(entries(formatReadAround(session(20), "e5", 0))).toEqual(["e5"]);
   });
 
   it("says when the entry isn't in the session", () => {

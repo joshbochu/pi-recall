@@ -38,7 +38,7 @@ try {
   // No prebuilt for this platform, or installed with --no-optional.
 }
 
-if (existsSync(join(root, "native", "pi-recall-native-v2.node"))) {
+if (existsSync(join(root, "native", "pi-recall-native-v3.node"))) {
   console.log("pi-recall: native addon already built");
   process.exit(0);
 }

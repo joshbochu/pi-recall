@@ -112,7 +112,7 @@ The agent gets one `recall` tool with actions:
 | `search` | Full-text search (optional `query`, `scope`, `limit`) |
 | `list` | List sessions (`scope`, `limit`) |
 | `read` | Read a session by id / id prefix / path (`session`, `limit` = latest N messages) |
-| `read` with `entry` | Read the messages around a search match (`session`, `entry` from the match, `around` = messages either side, default 3), tool calls included |
+| `read` with `entry` | Read the messages around a search match (`session`, `entry` from the match, `around` = entries either side, default 3), tool calls included, without message numbers |
 
 `scope` is `current` (this folder) or `all` (default for the tool). Output is capped at 800 lines / 40KB.
 
@@ -124,9 +124,10 @@ Search results end with the exact `read` call that opens the first match in cont
 - A `tool` document holds the tool name, its arguments (first 1,500 characters) and its result (first 3,000 characters by default). Results of the `recall` tool itself are left out, because they quote other sessions. Commands the user ran with `!` are indexed the same way.
 - Consecutive same-role user/assistant messages are joined before indexing; tool documents are never joined.
 - Message content and tag text are searchable; IDs, names, and paths are stored metadata.
+- Queries are plain text: characters such as `:`, `(`, `<`, `+` and a leading `-` are searched as ordinary separators, so pasted errors, `Module::Class` names and `--flags` work. Balanced double quotes still mark a phrase.
 - Ordinary terms use OR semantics; tag-text matches get a 4× field boost; multi-token queries also get a 10× exact-phrase OR clause.
 - `#tag` filters are exact. Cwd / allowed-session constraints are applied natively before top-doc collection.
-- Results are grouped by session; near-tied messages prefer later `messageIndex` (a tool document shares the index of the message before it); session scores get a seven-day recency boost.
+- Results are grouped by session; near-tied messages prefer later `messageIndex` (a tool document shares the index of the message before it); session scores get a seven-day recency boost. A session's best user or assistant match is shown instead of its best tool match when it scores at least half as well.
 - Snippets are ~200 characters with byte-offset match spans for highlighting.
 - The **picker** prefix-expands an unfinished trailing token (≥2 chars, not a `#tag`, query not ending in whitespace). The **recall tool** keeps exact lexical semantics (no prefix expansion).
 

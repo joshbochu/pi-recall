@@ -25,13 +25,13 @@ Standard scripts are in `package.json`; run them from the repo root:
 - `npm run check:native` — `cargo check` on `native/`.
 - `npm test` — rebuilds the native addon (`pretest`) then runs vitest. This is the
   primary end-to-end validation.
-- `npm run build:native` — release Cargo build; emits `native/pi-recall-native-v2.node`.
+- `npm run build:native` — release Cargo build; emits `native/pi-recall-native-v3.node`.
 
 ### Non-obvious caveats
 
 - `npm install` runs `build:native` via `postinstall`, so a full Cargo release build
   happens on install (~1–2 min cold, cached afterward). The compiled `.node` file is
   git-ignored and platform-specific.
-- The native addon filename is version-suffixed (`-v2`). When the native ABI/schema
+- The native addon filename is version-suffixed (`-v3`). When the native ABI/schema
   changes the suffix is bumped so an already-running Pi process keeps its mapped binary
   and `/reload` bypasses Node's native-module cache.

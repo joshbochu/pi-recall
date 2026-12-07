@@ -408,6 +408,41 @@ describe("RecallIndex", () => {
       expect((await reopened.sync()).indexed).toBe(0);
     });
 
+    it("shows the conversation match for a session when it scores close to its best tool match", async () => {
+      const paths = await toolFixture();
+      await writeFile(
+        join(paths.agentDir, "sessions", "--other--", "discussed.jsonl"),
+        // The tool output mentions APP_ROLE three times, so it outscores the assistant's one mention.
+        toolSessionContent("session-discussed")
+          .replace('"command":"bin/rspec"', '"command":"echo APP_ROLE"')
+          .replace("key not found: APP_ROLE", "key not found: APP_ROLE\\nretry: APP_ROLE")
+          .replace("Loading direnv fixed it.", "The KeyError for APP_ROLE went away after loading direnv."),
+      );
+      const index = await RecallIndex.open(paths);
+      await index.sync();
+
+      const results = index.search("APP_ROLE", { scope: "all" });
+      const shown = Object.fromEntries(results.map((result) => [result.session.id, result.matches[0]!]));
+      expect(shown["session-discussed"]).toMatchObject({ role: "assistant", entryId: "a1" });
+      // Where only the tool output matches, it is still shown.
+      expect(shown["session-tools"]).toMatchObject({ role: "tool", entryId: "r0" });
+    });
+
+    it("searches query syntax characters as plain text", async () => {
+      const paths = await toolFixture();
+      const index = await RecallIndex.open(paths);
+      await index.sync();
+      const ids = (query: string) => index.search(query, { scope: "all" }).map((result) => result.session.id);
+
+      for (const query of ["KeyError: APP_ROLE", "Foo::APP_ROLE", "error:check APP_ROLE", "bin/rspec --auto", 'unbalanced "APP_ROLE', "APP_ROLE <> (x"]) {
+        expect(ids(query)).toContain("session-tools");
+      }
+      // A leading "-" is part of a flag, not an exclusion.
+      expect(ids("-APP_ROLE")).toContain("session-tools");
+      // Balanced quotes still mark a phrase.
+      expect(ids('"key not found"')).toEqual(["session-tools"]);
+    });
+
     it("indexes tool output cut inside an emoji, or holding a lone surrogate", async () => {
       const paths = await toolFixture();
       // The 3,000-character cut lands between the emoji's two UTF-16 halves.

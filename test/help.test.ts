@@ -10,6 +10,8 @@ describe("recall help", () => {
     expect(RECALL_HELP).toContain("/recall autotag");
     expect(RECALL_HELP).toContain("Tab");
     expect(RECALL_HELP).toContain("prefix matching");
+    expect(RECALL_HELP).toContain("entry=");
+    expect(RECALL_HELP).toContain("toolIndex");
   });
 
   it("treats common help aliases as help subcommands", () => {

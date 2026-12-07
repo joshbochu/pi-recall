@@ -11,7 +11,13 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatReadSession, formatSearchResults, formatSessionList } from "./format.js";
+import {
+  DEFAULT_READ_AROUND,
+  formatReadAround,
+  formatReadSession,
+  formatSearchResults,
+  formatSessionList,
+} from "./format.js";
 import {
   generateSessionTags,
   loadAutoTagConfig,
@@ -19,6 +25,7 @@ import {
   resolveAutoTagModel,
 } from "./auto-tag.js";
 import { HELP_SUBCOMMANDS, RECALL_HELP } from "./help.js";
+import { loadParseOptions } from "./index-config.js";
 import { RecallIndex } from "./recall-index.js";
 import { RECALL_OVERLAY_OPTIONS, RecallPicker } from "./recall-picker.js";
 import { displayTags, parseTags, type SessionTags } from "./tag-store.js";
@@ -30,7 +37,8 @@ const TOOL_OUTPUT_BYTES = Math.min(DEFAULT_MAX_BYTES, 40_000);
 interface RecallPaths {
   cacheFile?: string;
   indexDir?: string;
-  legacyIndexDir: string;
+  /** Index directories and state files from older versions, deleted on first use. */
+  legacyPaths: string[];
   tagFile: string;
   configFile: string;
 }
@@ -39,11 +47,11 @@ function getRecallPaths(agentDir: string): RecallPaths {
   const cacheDir = process.env.PI_RECALL_CACHE_DIR?.trim();
   const dataDir = resolve(process.env.PI_RECALL_DATA_DIR?.trim() || join(agentDir, "pi-recall"));
   return {
-    cacheFile: cacheDir ? resolve(cacheDir, "state-v3.json") : undefined,
-    indexDir: cacheDir ? resolve(cacheDir, "tantivy-v3") : undefined,
-    legacyIndexDir: cacheDir
-      ? resolve(cacheDir, "tantivy-v2")
-      : join(agentDir, "cache", "pi-recall-tantivy-v2"),
+    cacheFile: cacheDir ? resolve(cacheDir, "state-v4.json") : undefined,
+    indexDir: cacheDir ? resolve(cacheDir, "tantivy-v4") : undefined,
+    legacyPaths: cacheDir
+      ? ["tantivy-v2", "tantivy-v3", "state-v3.json"].map((name) => resolve(cacheDir, name))
+      : ["pi-recall-tantivy-v2", "pi-recall-tantivy-v3", "pi-recall-v3.json"].map((name) => join(agentDir, "cache", name)),
     tagFile: resolve(dataDir, "tags-v1.json"),
     configFile: resolve(process.env.PI_RECALL_CONFIG_FILE?.trim() || join(dataDir, "config.json")),
   };
@@ -109,12 +117,17 @@ export default function recallExtension(pi: ExtensionAPI) {
 
   const getIndex = (): Promise<RecallIndex> => {
     indexPromise ??= (async () => {
-      // The v2 index predates the fast fields used for grouping and is rebuilt as
-      // v3; leaving it behind would keep a full copy of the corpus on disk.
-      const { legacyIndexDir, ...paths } = recallPaths;
-      await rm(legacyIndexDir, { recursive: true, force: true }).catch(() => {});
-      return RecallIndex.open({ agentDir, ...paths });
+      // Older indexes are rebuilt under a new version (v3 added grouping fast
+      // fields, v4 tool documents); leaving them would keep copies of the corpus.
+      const { legacyPaths, configFile: _configFile, ...paths } = recallPaths;
+      await Promise.all(legacyPaths.map((path) => rm(path, { recursive: true, force: true }).catch(() => {})));
+      const parseOptions = await loadParseOptions(recallPaths.configFile);
+      return RecallIndex.open({ agentDir, ...paths, parseOptions });
     })();
+    // A bad config file shouldn't disable Recall until Pi restarts.
+    indexPromise.catch(() => {
+      indexPromise = undefined;
+    });
     return indexPromise;
   };
 
@@ -333,7 +346,7 @@ export default function recallExtension(pi: ExtensionAPI) {
     name: "recall",
     label: "Recall",
     description:
-      "Search, list, or read prior Pi sessions. Search uses Tantivy BM25 ranking, exact-phrase boosting, message grouping, and recency handling. Output is capped at 800 lines or 40KB.",
+      "Search, list, or read prior Pi sessions. Search uses Tantivy BM25 ranking, exact-phrase boosting, message grouping, and recency handling, over user and assistant messages and (unless turned off in config) tool calls with the start of their output. Read with an entry from a search match returns the messages around it. Output is capped at 800 lines or 40KB.",
     promptSnippet: "Search, list, or read prior Pi sessions",
     promptGuidelines: [
       "Use recall when the user refers to work, decisions, commands, or context from an earlier Pi session.",
@@ -344,13 +357,25 @@ export default function recallExtension(pi: ExtensionAPI) {
       }),
       query: Type.Optional(Type.String({ description: "Full-text query for search" })),
       session: Type.Optional(Type.String({ description: "Session ID, unique ID prefix, or path for read" })),
+      entry: Type.Optional(
+        Type.String({
+          description: "Entry ID from a search match; read then returns the messages around it, including tool calls",
+        }),
+      ),
+      around: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          maximum: 20,
+          description: `Messages to show either side of entry (default ${DEFAULT_READ_AROUND})`,
+        }),
+      ),
       scope: Type.Optional(
         StringEnum(["current", "all"] as const, {
           description: "Limit search/list to the current cwd or include all projects (default: all)",
         }),
       ),
       limit: Type.Optional(
-        Type.Integer({ minimum: 1, maximum: 100, description: "Result limit; read returns the latest N messages" }),
+        Type.Integer({ minimum: 1, maximum: 100, description: "Result limit; read without entry returns the latest N messages" }),
       ),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -384,9 +409,16 @@ export default function recallExtension(pi: ExtensionAPI) {
       } else {
         const session = params.session?.trim();
         if (!session) throw new Error("session is required for recall read");
-        const parsed = await index.readSession(session);
-        output = formatReadSession(parsed, limit);
-        count = parsed.documents.length;
+        const entry = params.entry?.trim();
+        if (entry) {
+          const parsed = await index.readSession(session, { includeTools: true });
+          output = formatReadAround(parsed, entry, params.around ?? DEFAULT_READ_AROUND);
+          count = parsed.documents.length;
+        } else {
+          const parsed = await index.readSession(session);
+          output = formatReadSession(parsed, limit);
+          count = parsed.documents.length;
+        }
       }
 
       const unreadable = sync.failed.length;

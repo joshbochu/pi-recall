@@ -1,6 +1,14 @@
 export type RecallScope = "current" | "all";
 
-export type RecallRole = "user" | "assistant";
+/** `tool` is one tool call (name and arguments) plus the start of its result. */
+export type RecallRole = "user" | "assistant" | "tool";
+
+export interface SessionParseOptions {
+  /** Index tool calls and tool results as `tool` documents. */
+  indexTools: boolean;
+  /** Longest tool result kept per tool document; the rest is cut. */
+  maxToolResultChars: number;
+}
 
 export interface IndexedMessage {
   id: string;
@@ -22,7 +30,10 @@ export interface SessionSummary {
   name?: string;
   created: number;
   modified: number;
+  /** User and assistant messages. */
   messageCount: number;
+  /** Documents in the search index, including tool documents. */
+  documentCount: number;
   firstMessage: string;
   parentSessionPath?: string;
   tags?: string[];
@@ -47,6 +58,7 @@ export interface RecallMatch {
   entryId: string;
   score: number;
   terms: string[];
+  /** Position among the session's user and assistant messages; a tool match shares the one before it. */
   messageIndex: number;
   matchSpans: Array<[number, number]>;
 }
@@ -88,4 +100,5 @@ export interface RecallIndexOptions {
   indexDir?: string;
   tagFile?: string;
   concurrency?: number;
+  parseOptions?: SessionParseOptions;
 }

@@ -1,8 +1,10 @@
-import { appendFile, chmod, mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { formatReadAround, formatReadSession, formatSearchResults } from "../src/format.js";
 import { RecallIndex, toNativeSession, toNativeTagInput } from "../src/recall-index.js";
+import { CONVERSATION_ONLY } from "../src/session-parser.js";
 
 const temporaryRoots: string[] = [];
 
@@ -71,6 +73,52 @@ async function createFixture(): Promise<{
   return { root, agentDir, firstPath, secondPath };
 }
 
+/** A session where the answer is only in a tool result. */
+function toolSessionContent(id: string): string {
+  const timestamp = "2026-01-02T03:04:05.000Z";
+  const at = Date.parse(timestamp);
+  const entries: unknown[] = [
+    { type: "session", version: 3, id, timestamp, cwd: "/work/app" },
+    { type: "message", id: "u0", parentId: null, timestamp, message: { role: "user", content: "Run the specs", timestamp: at } },
+    {
+      type: "message",
+      id: "a0",
+      parentId: "u0",
+      timestamp,
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Running them." },
+          { type: "toolCall", id: "call0", name: "bash", arguments: { command: "bin/rspec" } },
+        ],
+        timestamp: at + 1,
+      },
+    },
+    {
+      type: "message",
+      id: "r0",
+      parentId: "a0",
+      timestamp,
+      message: {
+        role: "toolResult",
+        toolCallId: "call0",
+        toolName: "bash",
+        content: [{ type: "text", text: "KeyError: key not found: APP_ROLE" }],
+        isError: true,
+        timestamp: at + 2,
+      },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "r0",
+      timestamp,
+      message: { role: "assistant", content: [{ type: "text", text: "Loading direnv fixed it." }], timestamp: at + 3 },
+    },
+  ];
+  return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+}
+
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -86,6 +134,7 @@ describe("native input conversion", () => {
       created: fractional,
       modified: fractional,
       messageCount: 1,
+      documentCount: 1,
       firstMessage: "hello",
     };
     const native = toNativeSession(
@@ -324,5 +373,100 @@ describe("RecallIndex", () => {
     });
     expect(reloaded.search("#rust", { scope: "all" })).toEqual([]);
     expect(reloaded.search("#search", { scope: "all" })).toHaveLength(1);
+  });
+
+  describe("tool documents", () => {
+    async function toolFixture(): Promise<{ root: string; agentDir: string; cacheFile: string; indexDir: string }> {
+      const fixture = await createFixture();
+      await writeFile(join(fixture.agentDir, "sessions", "--work-app--", "tools.jsonl"), toolSessionContent("session-tools"));
+      return {
+        root: fixture.root,
+        agentDir: fixture.agentDir,
+        cacheFile: join(fixture.root, "cache", "state.json"),
+        indexDir: join(fixture.root, "cache", "tantivy"),
+      };
+    }
+
+    it("finds text that only a tool result holds, as a tool match", async () => {
+      const paths = await toolFixture();
+      const index = await RecallIndex.open(paths);
+      await index.sync();
+      // 2 + 2 conversation documents in the plain fixtures, 3 conversation + 1 tool document here.
+      expect(index.documentCount).toBe(8);
+
+      const [hit] = index.search("APP_ROLE", { scope: "all" });
+      expect(hit).toMatchObject({ session: { id: "session-tools", messageCount: 3, documentCount: 4 } });
+      // The tool document shares the conversation index of the assistant message before it.
+      expect(hit!.matches[0]).toMatchObject({ role: "tool", entryId: "r0", messageIndex: 1 });
+      expect(formatSearchResults("APP_ROLE", [hit!])).toContain(
+        '{"action": "read", "session": "session-tools", "entry": "r0"}',
+      );
+
+      const reopened = await RecallIndex.open(paths);
+      expect(reopened.documentCount).toBe(8);
+      expect((await reopened.sync()).indexed).toBe(0);
+    });
+
+    it("leaves tool output out when tool indexing is off", async () => {
+      const paths = await toolFixture();
+      const index = await RecallIndex.open({ ...paths, parseOptions: CONVERSATION_ONLY });
+      await index.sync();
+      expect(index.search("APP_ROLE", { scope: "all" })).toEqual([]);
+      expect(index.search("direnv", { scope: "all" })[0]!.session.id).toBe("session-tools");
+    });
+
+    it("reparses everything when the state file is from the version before tool documents", async () => {
+      const paths = await toolFixture();
+      // Build what the previous version left behind: a conversation-only index and v3 state.
+      const old = await RecallIndex.open({ ...paths, parseOptions: CONVERSATION_ONLY });
+      await old.sync();
+      const state = JSON.parse(await readFile(paths.cacheFile, "utf8"));
+      delete state.parseOptions;
+      state.version = 3;
+      for (const [, file] of state.files) delete file.summary.documentCount;
+      await writeFile(paths.cacheFile, JSON.stringify(state));
+
+      const index = await RecallIndex.open(paths);
+      expect(index.sessionCount).toBe(0);
+      expect((await index.sync()).indexed).toBe(3);
+      expect(index.documentCount).toBe(8);
+      expect(index.search("APP_ROLE", { scope: "all" })[0]!.session.id).toBe("session-tools");
+    });
+
+    it("rebuilds when the tool indexing options change", async () => {
+      const paths = await toolFixture();
+      const off = await RecallIndex.open({ ...paths, parseOptions: CONVERSATION_ONLY });
+      await off.sync();
+      // With no tool document between them, the two assistant messages are one document.
+      expect(off.documentCount).toBe(6);
+
+      const on = await RecallIndex.open(paths);
+      expect((await on.sync()).indexed).toBe(3);
+      expect(on.documentCount).toBe(8);
+
+      const shorter = await RecallIndex.open({ ...paths, parseOptions: { indexTools: true, maxToolResultChars: 500 } });
+      expect((await shorter.sync()).indexed).toBe(3);
+    });
+
+    it("reads around an entry with tool documents, and reads the latest messages as before without one", async () => {
+      const paths = await toolFixture();
+      const index = await RecallIndex.open(paths);
+      await index.sync();
+
+      const full = await index.readSession("session-tools", { includeTools: true });
+      expect(full.documents.map((document) => document.entryId)).toEqual(["u0", "a0", "r0", "a1"]);
+      const window = formatReadAround(full, "r0", 1);
+      expect(window).toContain("Showing messages 2-4 of 4 around entry r0");
+      expect(window).toContain("3. [tool @ 2026-01-02T03:04:05.002Z; entry r0; requested]");
+      expect(window).toContain("KeyError: key not found: APP_ROLE");
+
+      // Without an entry, read keeps its conversation-only output.
+      const conversation = await index.readSession("session-tools");
+      expect(conversation.documents.map((document) => [document.role, document.entryId])).toEqual([
+        ["user", "u0"],
+        ["assistant", "a1"],
+      ]);
+      expect(formatReadSession(conversation, 50)).not.toContain("APP_ROLE");
+    });
   });
 });

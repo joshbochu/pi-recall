@@ -9,7 +9,7 @@ import {
   type NativeSessionInput,
   type NativeTagInput,
 } from "./native-binding.js";
-import { parseSessionFile } from "./session-parser.js";
+import { CONVERSATION_ONLY, DEFAULT_PARSE_OPTIONS, parseSessionFile } from "./session-parser.js";
 import { displayTags, normalizeTag, TagStore, type SessionTags } from "./tag-store.js";
 import type {
   CachedFileState,
@@ -17,12 +17,16 @@ import type {
   RecallIndexOptions,
   RecallSearchResult,
   SearchOptions,
+  SessionParseOptions,
   SessionSummary,
   SyncProgress,
   SyncResult,
 } from "./types.js";
 
-const CACHE_VERSION = 3;
+// Version 4 added tool documents and `documentCount`; older state is reparsed.
+const CACHE_VERSION = 4;
+export const DEFAULT_CACHE_FILE = "pi-recall-v4.json";
+export const DEFAULT_INDEX_DIR = "pi-recall-tantivy-v4";
 const DEFAULT_CONCURRENCY = 8;
 const DEFAULT_LIMIT = 10;
 /**
@@ -35,6 +39,8 @@ const SYNC_BATCH_SESSIONS = 250;
 interface PersistedCache {
   version: number;
   tagRevision: string;
+  /** The parse options the index was built with; a change forces a rebuild. */
+  parseOptions: string;
   files: Array<[string, CachedFileState]>;
 }
 
@@ -60,6 +66,7 @@ function isPersistedCache(value: unknown): value is PersistedCache {
   return (
     candidate.version === CACHE_VERSION &&
     typeof (candidate as { tagRevision?: unknown }).tagRevision === "string" &&
+    typeof (candidate as { parseOptions?: unknown }).parseOptions === "string" &&
     Array.isArray(candidate.files)
   );
 }
@@ -151,20 +158,31 @@ function epochMillis(value: number): number {
   return Number.isFinite(value) ? Math.trunc(value) : 0;
 }
 
+function parseOptionsKey(options: SessionParseOptions): string {
+  return JSON.stringify({ indexTools: options.indexTools, maxToolResultChars: options.maxToolResultChars });
+}
+
 export function toNativeSession(parsed: ParsedSession, tags: string[]): NativeSessionInput {
+  // The native ranker gives later messages a small bonus per message index. Tool
+  // documents take the index of the conversation message before them, so a long
+  // agent loop doesn't multiply that bonus.
+  let conversationIndex = -1;
   return {
     id: parsed.summary.id,
     path: parsed.summary.path,
     cwd: parsed.summary.cwd,
     timestamp: epochMillis(parsed.summary.modified),
     tags,
-    messages: parsed.documents.map((document) => ({
-      role: document.role,
-      content: document.content,
-      timestamp: epochMillis(document.timestamp),
-      entryId: document.entryId,
-      messageIndex: document.messageIndex,
-    })),
+    messages: parsed.documents.map((document) => {
+      if (document.role !== "tool") conversationIndex++;
+      return {
+        role: document.role,
+        content: document.content,
+        timestamp: epochMillis(document.timestamp),
+        entryId: document.entryId,
+        messageIndex: Math.max(0, conversationIndex),
+      };
+    }),
   };
 }
 
@@ -185,6 +203,7 @@ export class RecallIndex {
   private readonly cacheFile: string;
   private readonly concurrency: number;
   private readonly tagStore: TagStore;
+  private readonly parseOptions: SessionParseOptions;
   private syncPromise: Promise<SyncResult> | undefined;
 
   private constructor(
@@ -194,7 +213,8 @@ export class RecallIndex {
     tagStore: TagStore,
   ) {
     this.agentDir = options.agentDir;
-    this.cacheFile = options.cacheFile ?? join(options.agentDir, "cache", "pi-recall-v3.json");
+    this.cacheFile = options.cacheFile ?? join(options.agentDir, "cache", DEFAULT_CACHE_FILE);
+    this.parseOptions = options.parseOptions ?? DEFAULT_PARSE_OPTIONS;
     this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
     this.native = native;
     this.files = files;
@@ -202,8 +222,9 @@ export class RecallIndex {
   }
 
   static async open(options: RecallIndexOptions): Promise<RecallIndex> {
-    const cacheFile = options.cacheFile ?? join(options.agentDir, "cache", "pi-recall-v3.json");
-    const indexDir = options.indexDir ?? join(options.agentDir, "cache", "pi-recall-tantivy-v3");
+    const cacheFile = options.cacheFile ?? join(options.agentDir, "cache", DEFAULT_CACHE_FILE);
+    const indexDir = options.indexDir ?? join(options.agentDir, "cache", DEFAULT_INDEX_DIR);
+    const parseOptions = options.parseOptions ?? DEFAULT_PARSE_OPTIONS;
     const tagFile = options.tagFile ?? join(options.agentDir, "pi-recall", "tags-v1.json");
     const tagStore = await TagStore.open(tagFile);
     let files = new Map<string, CachedFileState>();
@@ -213,6 +234,7 @@ export class RecallIndex {
       const serialized = await readFile(cacheFile, "utf8");
       const cache: unknown = JSON.parse(serialized);
       if (!isPersistedCache(cache)) throw new Error("Unsupported cache format");
+      if (cache.parseOptions !== parseOptionsKey(parseOptions)) throw new Error("Index built with other options");
       files = new Map(cache.files);
       cachedTagRevision = cache.tagRevision;
       cacheValid = true;
@@ -230,7 +252,7 @@ export class RecallIndex {
     }
 
     const expectedDocuments = [...files.values()].reduce(
-      (count, state) => count + state.summary.messageCount + (tagStore.isUntagged(state.summary.id) ? 0 : 1),
+      (count, state) => count + state.summary.documentCount + (tagStore.isUntagged(state.summary.id) ? 0 : 1),
       0,
     );
     if (!cacheValid || native.documentCount() !== expectedDocuments) {
@@ -305,7 +327,7 @@ export class RecallIndex {
     for (const batch of batches(changed, SYNC_BATCH_SESSIONS)) {
       const parsed = await mapWithConcurrency(batch, this.concurrency, async (item): Promise<ParsedFileResult> => {
         try {
-          return { metadata: item, parsed: await parseSessionFile(item.path) };
+          return { metadata: item, parsed: await parseSessionFile(item.path, this.parseOptions) };
         } catch (error) {
           return { metadata: item, error: errorMessage(error) };
         } finally {
@@ -365,6 +387,7 @@ export class RecallIndex {
     const cache: PersistedCache = {
       version: CACHE_VERSION,
       tagRevision: this.tagStore.revision(),
+      parseOptions: parseOptionsKey(this.parseOptions),
       files: [...this.files.entries()],
     };
     const temporary = `${this.cacheFile}.${process.pid}.${Date.now()}.tmp`;
@@ -453,7 +476,7 @@ export class RecallIndex {
 
   private toSearchResult(result: NativeSearchResult): RecallSearchResult | undefined {
     const state = this.files.get(result.path);
-    if (!state || (result.role !== "user" && result.role !== "assistant" && result.role !== "tag")) return undefined;
+    if (!state || !["user", "assistant", "tool", "tag"].includes(result.role)) return undefined;
     const tags = this.tagStore.all(state.summary.id);
     return {
       session: this.withTags(state.summary),
@@ -461,7 +484,7 @@ export class RecallIndex {
       tags,
       matches: [
         {
-          role: result.role,
+          role: result.role as RecallSearchResult["matches"][number]["role"],
           content: result.snippet,
           snippet: result.snippet,
           timestamp: result.messageTimestamp,
@@ -572,9 +595,14 @@ export class RecallIndex {
     return this.withTags(candidates[0]!);
   }
 
-  async readSession(reference: string): Promise<ParsedSession> {
+  /**
+   * Parse a session for reading. By default only user and assistant messages, as
+   * `read` always returned; `includeTools` uses the index's own parse, so entry IDs
+   * from search results can be found.
+   */
+  async readSession(reference: string, options: { includeTools?: boolean } = {}): Promise<ParsedSession> {
     const session = this.resolveSession(reference);
-    const parsed = await parseSessionFile(session.path);
+    const parsed = await parseSessionFile(session.path, options.includeTools ? this.parseOptions : CONVERSATION_ONLY);
     return { ...parsed, summary: this.withTags(parsed.summary) };
   }
 }

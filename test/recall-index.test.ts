@@ -434,7 +434,7 @@ describe("RecallIndex", () => {
       await index.sync();
       const ids = (query: string) => index.search(query, { scope: "all" }).map((result) => result.session.id);
 
-      for (const query of ["KeyError: APP_ROLE", "Foo::APP_ROLE", "error:check APP_ROLE", "bin/rspec --auto", 'unbalanced "APP_ROLE', "APP_ROLE <> (x"]) {
+      for (const query of ["KeyError: APP_ROLE", "Foo::APP_ROLE", "error:check APP_ROLE", "bin/rspec --auto", 'unbalanced "APP_ROLE', "APP_ROLE <> (x", "${APP_ROLE:-dev}", "(-APP_ROLE)", "NOT APP_ROLE", "APP_ROLE AND nothingmatches"]) {
         expect(ids(query)).toContain("session-tools");
       }
       // A leading "-" is part of a flag, not an exclusion.

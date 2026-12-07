@@ -27,10 +27,10 @@ fn napi_error(error: impl std::fmt::Display) -> napi::Error {
 const PREFIX_BOOST: f32 = 0.5;
 const PREFIX_MAX_EXPANSIONS: u32 = 64;
 const PREFIX_MIN_CHARS: usize = 2;
-const TOOL_ROLE: &str = "tool";
 /// A session ranks by its best match, but tool output reads worse than the
 /// conversation about it, so the best user or assistant match is shown instead
-/// when it scores at least this share of the best match.
+/// when it scores at least this share of the best match. Not tuned beyond one
+/// evaluation run on real sessions.
 const CONVERSATION_DISPLAY_SHARE: f32 = 0.5;
 /// Characters with a meaning in Tantivy's query syntax. Agents paste error text,
 /// `Module::Class` names and `--flags`, so these are searched as plain text.
@@ -38,25 +38,34 @@ const QUERY_SYNTAX_CHARS: &[char] = &[
     ':', '(', ')', '[', ']', '{', '}', '^', '~', '!', '<', '>', '+', '*', '\\', '\'', '`',
 ];
 
+/// Words the query grammar reads as operators when written in capitals.
+const QUERY_KEYWORDS: &[&str] = &["AND", "OR", "NOT", "IN"];
+
 /// Plain-text form of a query: double quotes still mark a phrase when balanced,
-/// and a leading `-` no longer excludes a word.
+/// a leading `-` no longer excludes a word, and AND/OR/NOT are ordinary words.
+/// Lowercasing a keyword changes nothing else: the tokenizer lowercases anyway.
 fn plain_query(query: &str) -> String {
     let balanced_quotes = query.matches('"').count() % 2 == 0;
-    query
+    let spaced: String = query
+        .chars()
+        .map(|character| {
+            if QUERY_SYNTAX_CHARS.contains(&character) || (character == '"' && !balanced_quotes) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    // Split after replacing, so a `-` behind `(` or `:` is also at a word start.
+    spaced
         .split_whitespace()
+        .map(|word| word.trim_start_matches('-'))
         .map(|word| {
-            word.trim_start_matches('-')
-                .chars()
-                .map(|character| {
-                    if QUERY_SYNTAX_CHARS.contains(&character)
-                        || (character == '"' && !balanced_quotes)
-                    {
-                        ' '
-                    } else {
-                        character
-                    }
-                })
-                .collect::<String>()
+            if QUERY_KEYWORDS.contains(&word) {
+                word.to_lowercase()
+            } else {
+                word.to_string()
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -160,15 +169,17 @@ struct SegmentColumns {
 }
 
 impl SegmentColumns {
-    /// Whether a document is a tool document, caching each role ordinal per segment.
-    fn is_tool(
+    /// Whether a document is a user or assistant message, caching each role ordinal
+    /// per segment. Without a role column (an index from before it was a fast
+    /// field) every document counts, which shows the best match as before.
+    fn is_conversation(
         &self,
         cache: &mut HashMap<(u32, u64), bool>,
         segment_ord: u32,
         doc_id: u32,
     ) -> tantivy::Result<bool> {
         let Some(column) = self.role.as_ref() else {
-            return Ok(false);
+            return Ok(true);
         };
         let Some(ord) = column.term_ords(doc_id).next() else {
             return Ok(false);
@@ -177,9 +188,10 @@ impl SegmentColumns {
             return Ok(*cached);
         }
         let mut bytes = Vec::new();
-        let is_tool = column.ord_to_bytes(ord, &mut bytes)? && bytes == TOOL_ROLE.as_bytes();
-        cache.insert((segment_ord, ord), is_tool);
-        Ok(is_tool)
+        let is_conversation =
+            column.ord_to_bytes(ord, &mut bytes)? && (bytes == b"user" || bytes == b"assistant");
+        cache.insert((segment_ord, ord), is_conversation);
+        Ok(is_conversation)
     }
 
     /// Resolve a document's session id, caching each term ordinal's text per segment.
@@ -530,9 +542,9 @@ impl SessionIndex {
                 message_index,
                 session_timestamp,
             };
-            let conversation =
-                (!columns.is_tool(&mut roles, address.segment_ord, address.doc_id)?)
-                    .then_some(candidate);
+            let conversation = columns
+                .is_conversation(&mut roles, address.segment_ord, address.doc_id)?
+                .then_some(candidate);
             grouped
                 .entry(session_id)
                 .and_modify(|existing| {

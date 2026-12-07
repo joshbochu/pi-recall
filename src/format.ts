@@ -59,8 +59,9 @@ export function formatSessionList(sessions: SessionSummary[]): string {
     .join("\n\n");
 }
 
-function formatMessage(document: IndexedMessage, number: number): string {
-  return `${number}. [${document.role} @ ${iso(document.timestamp)}; entry ${document.entryId}]\n${clipped(document.content, 4_000)}`;
+function formatMessage(document: IndexedMessage, number?: number, marker = ""): string {
+  const prefix = number === undefined ? "" : `${number}. `;
+  return `${prefix}[${document.role} @ ${iso(document.timestamp)}; entry ${document.entryId}${marker}]\n${clipped(document.content, 4_000)}`;
 }
 
 export function formatReadSession(parsed: ParsedSession, limit: number): string {
@@ -89,10 +90,7 @@ export function formatReadAround(parsed: ParsedSession, entryId: string, around 
   const end = Math.min(parsed.documents.length, position + around + 1);
   const entries = parsed.documents
     .slice(start, end)
-    .map(
-      (document, index) =>
-        `[${document.role} @ ${iso(document.timestamp)}; entry ${document.entryId}${start + index === position ? "; requested" : ""}]\n${clipped(document.content, 4_000)}`,
-    )
+    .map((document, index) => formatMessage(document, undefined, start + index === position ? "; requested" : ""))
     .join("\n\n");
   const range = `Showing ${position - start} entries before and ${end - position - 1} after entry ${entryId}, including tool calls with their results.`;
   return `${formatSessionSummary(parsed.summary)}\n${range}\n\n${entries}`;

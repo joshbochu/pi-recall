@@ -272,6 +272,9 @@ the state and rebuilds the index. On synchronization:
 - Native document count (messages, tool documents and tagged-session metadata documents) is compared with state and
   durable tags on startup; a mismatch triggers a clean rebuild.
 - State writes use a temporary file and atomic rename.
+- Each native write commits and then waits for the segment merges the commit starts, because each
+  call drops its writer so other Pi processes can write. Without the wait the merges are cancelled,
+  segments pile up, and a cancelled merge's output stays on disk until the next commit.
 
 Deletion reconciliation, millisecond timestamps, version enforcement, atomic state writes, and
 corruption recovery protect consistency without modifying search semantics.

@@ -295,6 +295,14 @@ impl SessionIndex {
         self.index.writer(50_000_000)
     }
 
+    /// Commit, then wait for the merges the commit starts. Dropping the writer
+    /// cancels them instead: segments then never merge, and each cancelled merge
+    /// leaves its output on disk until the next commit, up to a copy of the index.
+    fn commit(mut writer: IndexWriter) -> tantivy::Result<()> {
+        writer.commit()?;
+        writer.wait_merging_threads()
+    }
+
     fn delete_session(&self, writer: &mut IndexWriter, file_path: &str) {
         writer.delete_term(tantivy::Term::from_field_text(self.file_path, file_path));
     }
@@ -373,7 +381,7 @@ impl SessionIndex {
             self.delete_session(&mut writer, &session.path);
             self.index_session(&mut writer, session)?;
         }
-        writer.commit()?;
+        Self::commit(writer)?;
         self.reader.reload()?;
         Ok(())
     }
@@ -390,15 +398,15 @@ impl SessionIndex {
             ));
             self.index_tag_document(&mut writer, change)?;
         }
-        writer.commit()?;
+        Self::commit(writer)?;
         self.reader.reload()?;
         Ok(())
     }
 
     fn reset(&self) -> tantivy::Result<()> {
-        let mut writer = self.writer()?;
+        let writer = self.writer()?;
         writer.delete_all_documents()?;
-        writer.commit()?;
+        Self::commit(writer)?;
         self.reader.reload()?;
         Ok(())
     }

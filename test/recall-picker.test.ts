@@ -47,6 +47,7 @@ function result(overrides: Partial<RecallSearchResult["session"]> = {}, snippet 
     created: Date.now() - 86_400_000,
     modified: Date.now() - 7_200_000,
     messageCount: 84,
+    documentCount: 84,
     firstMessage: "first message",
     tags: ["pi-extensions", "tui"],
     ...overrides,

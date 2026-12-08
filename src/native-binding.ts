@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 export interface NativeMessageInput {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   content: string;
   timestamp: number;
   entryId: string;
@@ -108,7 +108,7 @@ export function openNativeEngine(indexPath: string): NativeRecallEngine {
   const require = createRequire(import.meta.url);
   const prebuilt = prebuiltPackageName();
   const bundledPath = bundledPrebuiltPath();
-  const localPath = fileURLToPath(new URL("../native/pi-recall-native-v2.node", import.meta.url));
+  const localPath = fileURLToPath(new URL("../native/pi-recall-native-v3.node", import.meta.url));
   const attempts: string[] = [];
 
   for (const candidate of [bundledPath, prebuilt, localPath]) {

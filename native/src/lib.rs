@@ -27,6 +27,49 @@ fn napi_error(error: impl std::fmt::Display) -> napi::Error {
 const PREFIX_BOOST: f32 = 0.5;
 const PREFIX_MAX_EXPANSIONS: u32 = 64;
 const PREFIX_MIN_CHARS: usize = 2;
+/// A session ranks by its best match, but tool output reads worse than the
+/// conversation about it, so the best user or assistant match is shown instead
+/// when it scores at least this share of the best match. Not tuned beyond one
+/// evaluation run on real sessions.
+const CONVERSATION_DISPLAY_SHARE: f32 = 0.5;
+/// Characters with a meaning in Tantivy's query syntax. Agents paste error text,
+/// `Module::Class` names and `--flags`, so these are searched as plain text.
+const QUERY_SYNTAX_CHARS: &[char] = &[
+    ':', '(', ')', '[', ']', '{', '}', '^', '~', '!', '<', '>', '+', '*', '\\', '\'', '`',
+];
+
+/// Words the query grammar reads as operators when written in capitals.
+const QUERY_KEYWORDS: &[&str] = &["AND", "OR", "NOT", "IN"];
+
+/// Plain-text form of a query: double quotes still mark a phrase when balanced,
+/// a leading `-` no longer excludes a word, and AND/OR/NOT are ordinary words.
+/// Lowercasing a keyword changes nothing else: the tokenizer lowercases anyway.
+fn plain_query(query: &str) -> String {
+    let balanced_quotes = query.matches('"').count() % 2 == 0;
+    let spaced: String = query
+        .chars()
+        .map(|character| {
+            if QUERY_SYNTAX_CHARS.contains(&character) || (character == '"' && !balanced_quotes) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    // Split after replacing, so a `-` behind `(` or `:` is also at a word start.
+    spaced
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('-'))
+        .map(|word| {
+            if QUERY_KEYWORDS.contains(&word) {
+                word.to_lowercase()
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +127,7 @@ struct NativeSearchResult {
 }
 
 /// A session's best matching document, ranked from fast fields alone.
+#[derive(Clone, Copy)]
 struct GroupedMatch {
     address: DocAddress,
     score: f32,
@@ -92,14 +136,64 @@ struct GroupedMatch {
     session_timestamp: i64,
 }
 
+/// A session's best match overall, which ranks it, and its best conversation match.
+struct SessionMatches {
+    best: GroupedMatch,
+    conversation: Option<GroupedMatch>,
+}
+
+impl SessionMatches {
+    /// The match to show: the conversation one unless the best match is much stronger.
+    fn shown(&self) -> GroupedMatch {
+        match self.conversation {
+            Some(conversation)
+                if conversation.score >= self.best.score * CONVERSATION_DISPLAY_SHARE =>
+            {
+                GroupedMatch {
+                    score: self.best.score,
+                    session_timestamp: self.best.session_timestamp,
+                    ..conversation
+                }
+            }
+            _ => self.best,
+        }
+    }
+}
+
 /// Columnar readers for one segment, opened once per search.
 struct SegmentColumns {
     session_id: Option<StrColumn>,
+    role: Option<StrColumn>,
     message_index: Column<u64>,
     session_timestamp: Column<i64>,
 }
 
 impl SegmentColumns {
+    /// Whether a document is a user or assistant message, caching each role ordinal
+    /// per segment. Without a role column (an index from before it was a fast
+    /// field) every document counts, which shows the best match as before.
+    fn is_conversation(
+        &self,
+        cache: &mut HashMap<(u32, u64), bool>,
+        segment_ord: u32,
+        doc_id: u32,
+    ) -> tantivy::Result<bool> {
+        let Some(column) = self.role.as_ref() else {
+            return Ok(true);
+        };
+        let Some(ord) = column.term_ords(doc_id).next() else {
+            return Ok(false);
+        };
+        if let Some(cached) = cache.get(&(segment_ord, ord)) {
+            return Ok(*cached);
+        }
+        let mut bytes = Vec::new();
+        let is_conversation =
+            column.ord_to_bytes(ord, &mut bytes)? && (bytes == b"user" || bytes == b"assistant");
+        cache.insert((segment_ord, ord), is_conversation);
+        Ok(is_conversation)
+    }
+
     /// Resolve a document's session id, caching each term ordinal's text per segment.
     fn session_id(
         &self,
@@ -159,7 +253,7 @@ impl SessionIndex {
         builder.add_text_field("tag_key", STRING | STORED);
         builder.add_text_field("doc_kind", STRING | STORED);
         builder.add_u64_field("message_index", STORED | FAST);
-        builder.add_text_field("role", STRING | STORED);
+        builder.add_text_field("role", STRING | STORED | FAST);
         builder.add_i64_field("message_timestamp", STORED);
         builder.add_text_field("entry_id", STRING | STORED);
         builder.build()
@@ -199,6 +293,14 @@ impl SessionIndex {
 
     fn writer(&self) -> tantivy::Result<IndexWriter> {
         self.index.writer(50_000_000)
+    }
+
+    /// Commit, then wait for the merges the commit starts. Dropping the writer
+    /// cancels them instead: segments then never merge, and each cancelled merge
+    /// leaves its output on disk until the next commit, up to a copy of the index.
+    fn commit(mut writer: IndexWriter) -> tantivy::Result<()> {
+        writer.commit()?;
+        writer.wait_merging_threads()
     }
 
     fn delete_session(&self, writer: &mut IndexWriter, file_path: &str) {
@@ -279,7 +381,7 @@ impl SessionIndex {
             self.delete_session(&mut writer, &session.path);
             self.index_session(&mut writer, session)?;
         }
-        writer.commit()?;
+        Self::commit(writer)?;
         self.reader.reload()?;
         Ok(())
     }
@@ -296,15 +398,15 @@ impl SessionIndex {
             ));
             self.index_tag_document(&mut writer, change)?;
         }
-        writer.commit()?;
+        Self::commit(writer)?;
         self.reader.reload()?;
         Ok(())
     }
 
     fn reset(&self) -> tantivy::Result<()> {
-        let mut writer = self.writer()?;
+        let writer = self.writer()?;
         writer.delete_all_documents()?;
-        writer.commit()?;
+        Self::commit(writer)?;
         self.reader.reload()?;
         Ok(())
     }
@@ -349,7 +451,8 @@ impl SessionIndex {
         let mut query_parser =
             QueryParser::for_index(&self.index, vec![self.content, self.tag_text]);
         query_parser.set_field_boost(self.tag_text, 4.0);
-        let base_query = query_parser.parse_query(query_str)?;
+        // Plain text has no syntax left to reject; leniency covers anything missed.
+        let (base_query, _errors) = query_parser.parse_query_lenient(&plain_query(query_str));
 
         let mut tokens: Vec<(usize, String)> = Vec::new();
         if let Some(mut tokenizer) = self.index.tokenizers().get("default") {
@@ -413,7 +516,8 @@ impl SessionIndex {
         let top_docs = searcher.search(&query, &TopDocs::with_limit(limit.saturating_mul(10)))?;
         let mut columns_by_segment: HashMap<u32, SegmentColumns> = HashMap::new();
         let mut session_ids: HashMap<(u32, u64), String> = HashMap::new();
-        let mut grouped: HashMap<String, GroupedMatch> = HashMap::new();
+        let mut roles: HashMap<(u32, u64), bool> = HashMap::new();
+        let mut grouped: HashMap<String, SessionMatches> = HashMap::new();
 
         for (score, address) in top_docs {
             let columns = match columns_by_segment.entry(address.segment_ord) {
@@ -422,6 +526,8 @@ impl SessionIndex {
                     let fast_fields = searcher.segment_reader(address.segment_ord).fast_fields();
                     entry.insert(SegmentColumns {
                         session_id: fast_fields.str("session_id")?,
+                        // Missing only in an index built before role was a fast field.
+                        role: fast_fields.str("role").ok().flatten(),
                         message_index: fast_fields.u64("message_index")?,
                         session_timestamp: fast_fields.i64("session_timestamp")?,
                     })
@@ -437,25 +543,34 @@ impl SessionIndex {
             // Later messages win ties, matching Recall's matched-message recency bonus.
             let ranked_score = score + message_index as f32 * 0.01;
 
+            let candidate = GroupedMatch {
+                address,
+                score,
+                ranked_score,
+                message_index,
+                session_timestamp,
+            };
+            let conversation = columns
+                .is_conversation(&mut roles, address.segment_ord, address.doc_id)?
+                .then_some(candidate);
             grouped
                 .entry(session_id)
                 .and_modify(|existing| {
-                    if ranked_score > existing.ranked_score {
-                        *existing = GroupedMatch {
-                            address,
-                            score,
-                            ranked_score,
-                            message_index,
-                            session_timestamp,
-                        };
+                    if ranked_score > existing.best.ranked_score {
+                        existing.best = candidate;
+                    }
+                    if let Some(candidate) = conversation {
+                        if existing
+                            .conversation
+                            .is_none_or(|current| ranked_score > current.ranked_score)
+                        {
+                            existing.conversation = Some(candidate);
+                        }
                     }
                 })
-                .or_insert(GroupedMatch {
-                    address,
-                    score,
-                    ranked_score,
-                    message_index,
-                    session_timestamp,
+                .or_insert(SessionMatches {
+                    best: candidate,
+                    conversation,
                 });
         }
 
@@ -468,7 +583,10 @@ impl SessionIndex {
             let age = (now - timestamp_secs as f64).max(0.0);
             1.0 + (-age / half_life_secs).exp()
         };
-        let mut ranked: Vec<GroupedMatch> = grouped.into_values().collect();
+        let mut ranked: Vec<GroupedMatch> = grouped
+            .into_values()
+            .map(|matches| matches.shown())
+            .collect();
         ranked.sort_by(|left, right| {
             let left_final = left.score as f64 * recency_weight(left.session_timestamp);
             let right_final = right.score as f64 * recency_weight(right.session_timestamp);

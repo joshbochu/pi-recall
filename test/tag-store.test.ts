@@ -63,6 +63,7 @@ describe("auto-tag helpers", () => {
         created: 1,
         modified: 2,
         messageCount: 2,
+        documentCount: 2,
         firstMessage: "Build search",
       },
       documents: [

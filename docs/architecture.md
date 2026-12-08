@@ -11,15 +11,15 @@ session switching without a helper process or server.
 | Behavior | Implementation |
 |---|---|
 | Engine | Tantivy 0.22 through Rust N-API |
-| Index unit | One normalized Pi message, plus one metadata document per tagged session |
-| Same-role messages | Joined before indexing |
+| Index unit | One normalized Pi message or tool call, plus one metadata document per tagged session |
+| Same-role messages | Joined before indexing; `tool` documents never join |
 | Search fields | `content` and 4x-boosted `tag_text` |
 | Exact tags | `#tag` session filter; multiple tags use AND |
-| Base query | Tantivy `QueryParser` |
+| Base query | Tantivy `QueryParser` (lenient) over plain text: syntax characters become spaces, AND/OR/NOT are plain words, balanced quotes stay phrases |
 | Multi-token phrase | `PhraseQuery`, 10x boost, OR base |
 | Candidate window | `limit * 10` message documents |
 | Group key | Session ID |
-| Matched-message tie-break | `message_index * 0.01` |
+| Matched-message tie-break | `message_index * 0.01` (conversation messages only) |
 | Session recency | `1 + exp(-age / 7 days)` |
 | Snippets | Tantivy, 200 characters |
 | Picker limit | 50 sessions |
@@ -52,7 +52,7 @@ flowchart LR
         Entry["src/index.ts<br/>register command + tool"]
         Coordinator["RecallIndex<br/>open, sync, search"]
         Discovery["Discover Pi JSONL files<br/>mtime + size reconciliation"]
-        Parser["Pi session parser<br/>migrations + text extraction"]
+        Parser["Pi session parser<br/>migrations + text and tool extraction"]
         Normalize["Join consecutive<br/>same-role messages"]
         Tags["TagStore<br/>manual + generated + suppressed"]
         AutoTag["Pi model adapter<br/>bounded session sample"]
@@ -75,9 +75,9 @@ flowchart LR
     end
 
     subgraph Storage["Persistent storage"]
-        State[("pi-recall-v3.json<br/>file signatures + summaries")]
+        State[("pi-recall-v4.json<br/>file signatures + summaries")]
         TagData[("tags-v1.json<br/>durable user data")]
-        Config[("config.json<br/>auto-tag model + bounds")]
+        Config[("config.json<br/>auto-tag model + bounds<br/>tool indexing")]
         Index[("Tantivy index<br/>message + tag documents")]
     end
 
@@ -94,6 +94,7 @@ flowchart LR
     Tags --> TagData
     Command --> AutoTag
     Config --> AutoTag
+    Config --> Parser
     AutoTag --> Tags
     Normalize --> UpdateJSON
     UpdateJSON --> Binding
@@ -130,7 +131,7 @@ into the same Pi process as the TypeScript extension:
 2. `#[napi]` annotations in [`native/src/lib.rs`](../native/src/lib.rs) export the Rust
    `RecallNative` class through Node-API. Node-API is a stable C ABI understood by both Node and Bun.
 3. [`scripts/build-native.mjs`](../scripts/build-native.mjs) runs the release Cargo build and
-   atomically replaces the versioned `native/pi-recall-native-v2.node`, allowing an already-running
+   atomically replaces the versioned `native/pi-recall-native-v3.node`, allowing an already-running
    Pi process to keep its previous mapped binary safely. Changing the path with the native ABI also
    bypasses Node's native-module cache during `/reload`. The `.node` suffix tells the JavaScript
    runtime that this is a native addon rather than JavaScript.
@@ -165,7 +166,7 @@ NativeChangesInput
   deletePaths: string[]
   upserts:
     - session id, path, cwd, latest timestamp, tags
-    - normalized user/assistant messages
+    - normalized user/assistant messages and tool documents
       - role, content, timestamp, entryId, messageIndex
 ```
 
@@ -220,10 +221,38 @@ cancelled or partially failed run safe to resume.
 ## Pi adapter
 
 Pi sessions are parsed with Pi's own `parseSessionEntries()` and migrations. User and assistant text
-blocks are retained; thinking, tool calls, tool results, and non-conversation entries are excluded.
+blocks are retained; thinking, images and non-conversation entries are excluded.
+
+Tool calls are indexed as documents with role `tool`. Each one holds the tool name, its arguments as
+`key: value` lines (cut to 1,500 characters) and the text of its result (cut to `toolIndex.maxResultChars`,
+3,000 by default, prefixed `error:` when the call failed). The document sits where the call was made
+and takes the result's entry ID and timestamp, so the command and the error it printed match
+together and `read` can find it by the entry ID a search returns. A call with no result keeps the
+assistant message's entry ID. Calls to the `recall` tool and their results are skipped: the call is
+already in the session file when a search syncs the index, so it would match itself, and the results
+quote other sessions. User `!` commands (`bashExecution`) are indexed like a `bash` call. Tool documents are
+never joined, so one agent loop doesn't become one huge document, but they do split assistant text
+that would otherwise have been joined across them. Skipped `recall` calls leave no document, so
+assistant text on either side of one still joins.
+
+The native ranker adds `message_index * 0.01` so later messages win near-ties. Tool documents take the
+`message_index` of the conversation message before them, so sessions with long tool loops don't get a
+much larger bonus.
+
+Tool text shares the `content` field with conversation text, so a session ranks by its best match of
+either kind. The match shown for the session is its best user or assistant match when that scores at
+least half the best match, because the conversation about an error reads better than the raw output.
+`role` is a fast field so grouping can tell them apart without reading stored documents. A separate
+`tool_text` field at half weight was tried and dropped: it made tool matches rarer in the top results
+but found the answer session less often.
+
+`read` without `entry` parses the file with tool indexing off and returns exactly what it returned
+before, numbered as before. `read` with `entry` parses with the index's options and returns the
+entries either side of that entry without numbers, since tool documents split assistant messages
+that the plain `read` joins.
 Each native document repeats the session ID, path, cwd, and latest-message timestamp as stored
 metadata. Pi-only stored fields—role, message timestamp, and entry ID—let the extension format useful
-tool output without changing the searchable schema or scoring.
+tool output. Role is also a fast field, used to pick the match shown for each session.
 
 The TypeScript layer owns file discovery, incremental state, deriving exact tag/cwd constraints,
 model calls, session reads, and the UI. Rust applies those constraints and owns lexical search scores
@@ -231,15 +260,21 @@ and snippets.
 
 ## Incremental consistency
 
-Each state entry records millisecond mtime, byte size, and a session summary. On synchronization:
+Each state entry records millisecond mtime, byte size, and a session summary, whose `documentCount`
+includes tool documents. The state file also records the tool indexing options it was built with and a parser revision,
+bumped whenever the parser's documents change; a different version, options or revision discards
+the state and rebuilds the index. On synchronization:
 
 - New or changed files are parsed and replaced in one Tantivy writer commit.
 - Changed files are deleted from the index before replacement.
 - Deleted source files are removed from both Tantivy and state.
 - Unchanged files require metadata checks only.
-- Native document count (messages plus tagged-session metadata documents) is compared with state and
+- Native document count (messages, tool documents and tagged-session metadata documents) is compared with state and
   durable tags on startup; a mismatch triggers a clean rebuild.
 - State writes use a temporary file and atomic rename.
+- Each native write commits and then waits for the segment merges the commit starts, because each
+  call drops its writer so other Pi processes can write. Without the wait the merges are cancelled,
+  segments pile up, and a cancelled merge's output stays on disk until the next commit.
 
 Deletion reconciliation, millisecond timestamps, version enforcement, atomic state writes, and
 corruption recovery protect consistency without modifying search semantics.

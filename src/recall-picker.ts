@@ -43,7 +43,7 @@ export const SEARCH_DEBOUNCE_MS = 40;
  */
 export const PICKER_RESULT_LIMIT = 20;
 const MAX_TAG_WIDTH = 16;
-const ROLE_GUTTER: Record<string, string> = { user: "user", assistant: "asst", tag: "tags" };
+const ROLE_GUTTER: Record<string, string> = { user: "user", assistant: "asst", tool: "tool", tag: "tags" };
 
 function formatAge(timestamp: number): string {
   const elapsed = Math.max(0, Date.now() - timestamp);

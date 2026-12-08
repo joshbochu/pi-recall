@@ -82,6 +82,19 @@ Default auto-tag model is whatever Pi has selected. Override in `~/.pi/agent/pi-
 }
 ```
 
+The same file controls whether tool calls and their output are indexed (see [Search behavior](#search-behavior)):
+
+```json
+{
+  "toolIndex": {
+    "enabled": true,
+    "maxResultChars": 3000
+  }
+}
+```
+
+A `toolIndex` change applies after `/reload` or restarting Pi, and then rebuilds the index.
+
 The model must exist in Pi’s registry with credentials configured. Auto-tagging sends a bounded
 session excerpt to that provider (API usage and provider privacy terms apply).
 
@@ -99,33 +112,38 @@ The agent gets one `recall` tool with actions:
 | `search` | Full-text search (optional `query`, `scope`, `limit`) |
 | `list` | List sessions (`scope`, `limit`) |
 | `read` | Read a session by id / id prefix / path (`session`, `limit` = latest N messages) |
+| `read` with `entry` | Read the messages around a search match (`session`, `entry` from the match, `around` = entries either side, default 3), tool calls included, without message numbers |
 
 `scope` is `current` (this folder) or `all` (default for the tool). Output is capped at 800 lines / 40KB.
 
+Search results end with the exact `read` call that opens the first match in context, for example `{"action": "read", "session": "<id>", "entry": "<entry>"}`. Without `entry`, `read` returns the latest user and assistant messages as before.
+
 ## Search behavior
 
-- One Tantivy document per normalized user/assistant message, plus a metadata document for each tagged session.
-- Consecutive same-role messages are joined before indexing.
+- One Tantivy document per normalized user/assistant message, one `tool` document per tool call, plus a metadata document for each tagged session.
+- A `tool` document holds the tool name, its arguments (first 1,500 characters) and its result (first 3,000 characters by default). Calls to the `recall` tool itself and their results are left out: a search would otherwise match itself, and its results quote other sessions. Commands the user ran with `!` are indexed the same way.
+- Consecutive same-role user/assistant messages are joined before indexing; tool documents are never joined.
 - Message content and tag text are searchable; IDs, names, and paths are stored metadata.
+- Queries are plain text: characters such as `:`, `(`, `<`, `+`, a leading `-` and capital `AND`/`OR`/`NOT` are searched as ordinary text, so pasted errors, `Module::Class` names and `--flags` work. Balanced double quotes still mark a phrase.
 - Ordinary terms use OR semantics; tag-text matches get a 4× field boost; multi-token queries also get a 10× exact-phrase OR clause.
 - `#tag` filters are exact. Cwd / allowed-session constraints are applied natively before top-doc collection.
-- Results are grouped by session; near-tied messages prefer later `messageIndex`; session scores get a seven-day recency boost.
+- Results are grouped by session; near-tied messages prefer later `messageIndex` (a tool document shares the index of the message before it); session scores get a seven-day recency boost. A session's best user or assistant match is shown instead of its best tool match when it scores at least half as well.
 - Snippets are ~200 characters with byte-offset match spans for highlighting.
 - The **picker** prefix-expands an unfinished trailing token (≥2 chars, not a `#tag`, query not ending in whitespace). The **recall tool** keeps exact lexical semantics (no prefix expansion).
 
 This is lexical search, not semantic retrieval: no embeddings, stemming, synonyms, or typo edit-distance.
 
-Only user and assistant text (plus tags) are indexed. Thinking blocks, tool calls, and tool output are excluded.
+User and assistant text, tool calls with the start of their output, and tags are indexed. Thinking blocks and images are excluded. Set `toolIndex.enabled` to `false` to index only user and assistant text, as earlier versions did.
 
 ## Storage
 
 | Path | Contents |
 | --- | --- |
-| `~/.pi/agent/cache/pi-recall-tantivy-v3/` | Native Tantivy index |
-| `~/.pi/agent/cache/pi-recall-v3.json` | File signatures + session summaries |
+| `~/.pi/agent/cache/pi-recall-tantivy-v4/` | Native Tantivy index |
+| `~/.pi/agent/cache/pi-recall-v4.json` | File signatures + session summaries |
 | `~/.pi/agent/pi-recall/tags-v1.json` | Tags (user data; kept across reindex) |
 
-`PI_RECALL_CACHE_DIR` relocates both cache files. Unreadable sessions are skipped with a warning; searchable sessions remain indexed.
+`PI_RECALL_CACHE_DIR` relocates both cache files. The index is rebuilt from the session files under `v4` names. Older `v3` cache files are deleted once they have gone a day without writes, so a Pi process still running the previous release keeps working. With tool indexing on, the index is several times larger (about 460 MB instead of 100 MB for 2,500 sessions in one measurement). Unreadable sessions are skipped with a warning; searchable sessions remain indexed.
 
 ## Local development
 

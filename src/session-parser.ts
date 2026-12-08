@@ -12,6 +12,14 @@ import type { IndexedMessage, ParsedSession, RecallRole, SessionParseOptions, Se
 const MAX_TITLE_CHARS = 160;
 /** Tool arguments can hold whole files (write, edit); only their start is worth searching. */
 const MAX_TOOL_ARGUMENT_CHARS = 1_500;
+/**
+ * Recall's own calls and results stay out: a search is already in the session
+ * file when the index syncs, so its call would match itself first, and its
+ * results quote other sessions that are indexed where the text came from.
+ */
+const UNINDEXED_TOOLS = new Set(["recall"]);
+/** Bump when the documents the parser emits change, so existing indexes rebuild. */
+export const PARSER_REVISION = 2;
 
 export const DEFAULT_PARSE_OPTIONS: SessionParseOptions = { indexTools: true, maxToolResultChars: 3_000 };
 /** What `read` without an entry returns, and what the index held before tool documents existed. */
@@ -68,8 +76,7 @@ function toolCallText(name: string, args: unknown): string {
 }
 
 function toolOutputText(toolName: string, output: string, isError: boolean, options: SessionParseOptions): string {
-  // Recall results quote other sessions, which are already indexed where the text came from.
-  if (toolName === "recall" || !output) return "";
+  if (!output) return "";
   // Tool output can hold lone surrogates (binary read as text); the native JSON parser rejects them.
   return `${isError ? "error:\n" : ""}${truncate(wellFormed(output), options.maxToolResultChars)}`;
 }
@@ -156,7 +163,7 @@ export function parseSessionContent(
       if (contentText) rawDocuments.push(document(entry, `${path}#${entry.id}`, role, contentText));
       if (role !== "assistant" || !options.indexTools || !Array.isArray(message.content)) continue;
       for (const block of message.content) {
-        if (block.type !== "toolCall") continue;
+        if (block.type !== "toolCall" || UNINDEXED_TOOLS.has(block.name)) continue;
         const call = document(entry, `${path}#${entry.id}:${block.id}`, "tool", toolCallText(block.name, block.arguments));
         rawDocuments.push(call);
         pendingCalls.set(block.id, call);
@@ -166,6 +173,7 @@ export function parseSessionContent(
 
     if (!options.indexTools) continue;
     if (role === "toolResult") {
+      if (UNINDEXED_TOOLS.has(message.toolName)) continue;
       const output = toolOutputText(message.toolName, blockText(message.content), message.isError, options);
       const call = pendingCalls.get(message.toolCallId);
       pendingCalls.delete(message.toolCallId);

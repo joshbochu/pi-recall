@@ -121,7 +121,7 @@ Search results end with the exact `read` call that opens the first match in cont
 ## Search behavior
 
 - One Tantivy document per normalized user/assistant message, one `tool` document per tool call, plus a metadata document for each tagged session.
-- A `tool` document holds the tool name, its arguments (first 1,500 characters) and its result (first 3,000 characters by default). Results of the `recall` tool itself are left out, because they quote other sessions. Commands the user ran with `!` are indexed the same way.
+- A `tool` document holds the tool name, its arguments (first 1,500 characters) and its result (first 3,000 characters by default). Calls to the `recall` tool itself and their results are left out: a search would otherwise match itself, and its results quote other sessions. Commands the user ran with `!` are indexed the same way.
 - Consecutive same-role user/assistant messages are joined before indexing; tool documents are never joined.
 - Message content and tag text are searchable; IDs, names, and paths are stored metadata.
 - Queries are plain text: characters such as `:`, `(`, `<`, `+`, a leading `-` and capital `AND`/`OR`/`NOT` are searched as ordinary text, so pasted errors, `Module::Class` names and `--flags` work. Balanced double quotes still mark a phrase.

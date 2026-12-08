@@ -9,7 +9,7 @@ import {
   type NativeSessionInput,
   type NativeTagInput,
 } from "./native-binding.js";
-import { CONVERSATION_ONLY, DEFAULT_PARSE_OPTIONS, parseSessionFile } from "./session-parser.js";
+import { CONVERSATION_ONLY, DEFAULT_PARSE_OPTIONS, PARSER_REVISION, parseSessionFile } from "./session-parser.js";
 import { displayTags, normalizeTag, TagStore, type SessionTags } from "./tag-store.js";
 import type {
   CachedFileState,
@@ -161,7 +161,9 @@ function epochMillis(value: number): number {
 function parseOptionsKey(options: SessionParseOptions): string {
   // The result length only matters when tools are indexed.
   return JSON.stringify(
-    options.indexTools ? { indexTools: true, maxToolResultChars: options.maxToolResultChars } : { indexTools: false },
+    options.indexTools
+      ? { parser: PARSER_REVISION, indexTools: true, maxToolResultChars: options.maxToolResultChars }
+      : { parser: PARSER_REVISION, indexTools: false },
   );
 }
 

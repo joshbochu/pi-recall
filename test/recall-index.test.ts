@@ -486,6 +486,13 @@ describe("RecallIndex", () => {
 
       const shorter = await RecallIndex.open({ ...paths, parseOptions: { indexTools: true, maxToolResultChars: 500 } });
       expect((await shorter.sync()).indexed).toBe(3);
+
+      // State written by an older parser, with the same options, is reparsed too.
+      const state = JSON.parse(await readFile(paths.cacheFile, "utf8"));
+      state.parseOptions = state.parseOptions.replace(/"parser":\d+/u, '"parser":1');
+      await writeFile(paths.cacheFile, JSON.stringify(state));
+      const reopened = await RecallIndex.open({ ...paths, parseOptions: { indexTools: true, maxToolResultChars: 500 } });
+      expect((await reopened.sync()).indexed).toBe(3);
     });
 
     it("reads around an entry with tool documents, and reads the latest messages as before without one", async () => {

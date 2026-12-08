@@ -228,8 +228,9 @@ Tool calls are indexed as documents with role `tool`. Each one holds the tool na
 3,000 by default, prefixed `error:` when the call failed). The document sits where the call was made
 and takes the result's entry ID and timestamp, so the command and the error it printed match
 together and `read` can find it by the entry ID a search returns. A call with no result keeps the
-assistant message's entry ID. Results of the `recall` tool are skipped because they quote other
-sessions, and user `!` commands (`bashExecution`) are indexed like a `bash` call. Tool documents are
+assistant message's entry ID. Calls to the `recall` tool and their results are skipped: the call is
+already in the session file when a search syncs the index, so it would match itself, and the results
+quote other sessions. User `!` commands (`bashExecution`) are indexed like a `bash` call. Tool documents are
 never joined, so one agent loop doesn't become one huge document, but they do split assistant text
 that would otherwise have been joined across them.
 
@@ -259,8 +260,9 @@ and snippets.
 ## Incremental consistency
 
 Each state entry records millisecond mtime, byte size, and a session summary, whose `documentCount`
-includes tool documents. The state file also records the tool indexing options it was built with;
-a different version or different options discard the state and rebuild the index. On synchronization:
+includes tool documents. The state file also records the tool indexing options it was built with and a parser revision,
+bumped whenever the parser's documents change; a different version, options or revision discards
+the state and rebuilds the index. On synchronization:
 
 - New or changed files are parsed and replaced in one Tantivy writer commit.
 - Changed files are deleted from the index before replacement.

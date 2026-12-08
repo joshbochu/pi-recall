@@ -269,12 +269,15 @@ describe("parseSessionContent", () => {
       expect(resultText).toBe(`${"x".repeat(299)}…`);
     });
 
-    it("keeps a recall call but not its result, which quotes other sessions", () => {
+    it("leaves recall calls and their results out, so a search can't match itself", () => {
       const parsed = parse([
+        user("u1", "Find the direnv fix"),
         assistant("a1", [call("c1", "recall", { action: "search", query: "direnv" })]),
         result("r1", "c1", "recall", "1. Some other session\n   matches: direnv allow"),
+        // A result whose call isn't in the file (an older branch) is still left out.
+        result("r2", "missing", "recall", "2. Another session"),
       ]);
-      expect(parsed.documents.map((document) => document.content)).toEqual(["recall\naction: search\nquery: direnv"]);
+      expect(parsed.documents.map((document) => document.role)).toEqual(["user"]);
     });
 
     it("indexes a call that never got a result at the assistant entry", () => {

@@ -75,7 +75,7 @@ function toolCallText(name: string, args: unknown): string {
   return truncate(wellFormed([name, ...lines].join("\n").trim()), MAX_TOOL_ARGUMENT_CHARS);
 }
 
-function toolOutputText(toolName: string, output: string, isError: boolean, options: SessionParseOptions): string {
+function toolOutputText(output: string, isError: boolean, options: SessionParseOptions): string {
   if (!output) return "";
   // Tool output can hold lone surrogates (binary read as text); the native JSON parser rejects them.
   return `${isError ? "error:\n" : ""}${truncate(wellFormed(output), options.maxToolResultChars)}`;
@@ -174,7 +174,7 @@ export function parseSessionContent(
     if (!options.indexTools) continue;
     if (role === "toolResult") {
       if (UNINDEXED_TOOLS.has(message.toolName)) continue;
-      const output = toolOutputText(message.toolName, blockText(message.content), message.isError, options);
+      const output = toolOutputText(blockText(message.content), message.isError, options);
       const call = pendingCalls.get(message.toolCallId);
       pendingCalls.delete(message.toolCallId);
       if (call) {
@@ -189,7 +189,7 @@ export function parseSessionContent(
     } else if (role === "bashExecution") {
       // A command the user ran with `!`.
       const failed = typeof message.exitCode === "number" && message.exitCode !== 0;
-      const output = toolOutputText("bash", typeof message.output === "string" ? message.output.trim() : "", failed, options);
+      const output = toolOutputText(typeof message.output === "string" ? message.output.trim() : "", failed, options);
       rawDocuments.push(
         document(entry, `${path}#${entry.id}`, "tool", [toolCallText("bash", { command: message.command }), output].filter(Boolean).join("\n")),
       );

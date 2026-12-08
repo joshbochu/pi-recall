@@ -232,7 +232,8 @@ assistant message's entry ID. Calls to the `recall` tool and their results are s
 already in the session file when a search syncs the index, so it would match itself, and the results
 quote other sessions. User `!` commands (`bashExecution`) are indexed like a `bash` call. Tool documents are
 never joined, so one agent loop doesn't become one huge document, but they do split assistant text
-that would otherwise have been joined across them.
+that would otherwise have been joined across them. Skipped `recall` calls leave no document, so
+assistant text on either side of one still joins.
 
 The native ranker adds `message_index * 0.01` so later messages win near-ties. Tool documents take the
 `message_index` of the conversation message before them, so sessions with long tool loops don't get a
